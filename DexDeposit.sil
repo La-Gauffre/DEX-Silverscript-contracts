@@ -1,7 +1,7 @@
 pragma silverscript ^0.1.0;
 
 // ═════════════════════════════════════════════════════════════════════════════
-// DexDeposit — liquidity deposit module of a DEX pool
+// DexDeposit — liquidity deposit module of a token A / token B pool
 // ═════════════════════════════════════════════════════════════════════════════
 //
 // ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
@@ -11,34 +11,36 @@ pragma silverscript ^0.1.0;
 // that guarantee to delegate the economics.
 //
 // This module checks EVERYTHING during a deposit:
-//   * the AMM present is the one of this pool AND it designates us (deposit_id);
+//   * the AMM present is the one of this pool AND it designates us
+//     (cfg.deposit_id, with cfg checked against the AMM's config_hash);
 //   * DexWithdraw is absent;
-//   * the AMM output state: configuration and links unchanged,
-//     accounting = values checked here;
-//   * the token vault and the LP vault (identity + continuation);
-//   * the KAS reserve (DexKasPool);
+//   * the AMM output state: config_hash unchanged, accounting = values
+//     checked here;
+//   * vault A, vault B and the LP vault (identity + continuation);
 //   * the liquidity formula.
 //
-//   dk = K' − K       KAS added to DexKasPool
-//   dt = T' − T       tokens added to the token vault
+//   da = A' − A       token A added to vault A
+//   db = B' − B       token B added to vault B
 //   dl = V − V'       LP taken out of the LP vault (to the depositor)
 //
-//   First deposit (L = 0) : (dl + MIN_LIQUIDITY)² ≤ dk · dt
+//   First deposit (L = 0) : (dl + MIN_LIQUIDITY)² ≤ da · db
 //                           L' = dl + MIN_LIQUIDITY
-//   Later deposits        : dl · K ≤ dk · L  and  dl · T ≤ dt · L
+//   Later deposits        : dl · A ≤ da · L  and  dl · B ≤ db · L
 //                           L' = L + dl
 //
 // Transaction:
-//   inputs  : DexAmm (liquidity), DexKasPool, DexDeposit, token vault,
-//             depositor's tokens, LP vault, KAS wallet
-//   outputs : DexAmm', DexKasPool' (K + dk), DexDeposit', token vault' (T + dt),
-//             token change, LP vault' (V − dl), depositor's LP (dl), KAS change
+//   inputs  : DexAmm (liquidity), DexDeposit, vault A, depositor's A,
+//             vault B, depositor's B, LP vault, wallet (fees)
+//   outputs : DexAmm', DexDeposit', vault A' (A + da), [A change],
+//             vault B' (B + db), [B change], LP vault' (V − dl),
+//             depositor's LP (dl)
+//   (each vault continuation must be the first output of its token)
 // ═════════════════════════════════════════════════════════════════════════════
 
 contract DexDeposit(
     // ── SHARED parameters (compiled into the code) ──
     // DexAmm template: DexAmm does not hold this module's hash in its CODE
-    // (only in its state), so there is no circular dependency.
+    // (only inside its config commitment), so there is no circular dependency.
     int amm_prefix_len,
     int amm_suffix_len,
     byte[32] amm_hash,
@@ -54,19 +56,26 @@ contract DexDeposit(
 
     // ⚠️ EXACT copy of DexAmm's state (order and types): positional encoding.
     struct AmmState {
-        bool initialized;
-        byte[32] token_id;
-        byte[32] lp_token_id;
-        byte[32] kas_pool_id;
-        byte[32] deposit_id;
-        byte[32] withdraw_id;
-        byte[32] modules_hash;
-        int token_prefix_len;
-        int token_suffix_len;
-        byte[32] token_hash;
-        int reserve_token;
+        byte[32] config_hash;
+        int reserve_a;
+        int reserve_b;
         int lp_vault;
         int lp_supply;
+    }
+
+    // ⚠️ EXACT copy of DexAmm's `Config` (same hash order in configHash).
+    struct Config {
+        byte[32] token_a_id;
+        byte[32] token_b_id;
+        byte[32] lp_token_id;
+        byte[32] deposit_id;
+        byte[32] withdraw_id;
+        byte[32] token_a_hash;
+        byte[32] token_b_hash;
+        byte[32] modules_hash;
+        byte[32] governance_id;
+        byte[32] treasury_hash;
+        int protocol_fee;
     }
 
     // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
@@ -93,29 +102,42 @@ contract DexDeposit(
     int constant TWO62 = 4611686018427387904;
 
     // ═════════════════════════════════════════════════════════════════════
+    // Configuration commitment
+    // ═════════════════════════════════════════════════════════════════════
+
+    function configHash(Config c) : byte[32] {
+        byte[32] h = blake3(
+            byte[](c.token_a_id) + byte[](c.token_b_id) + byte[](c.lp_token_id)
+            + byte[](c.deposit_id) + byte[](c.withdraw_id)
+            + byte[](c.token_a_hash) + byte[](c.token_b_hash)
+            + byte[](c.modules_hash) + byte[](c.governance_id)
+            + byte[](c.treasury_hash) + byte[](c.protocol_fee as byte[8])
+        );
+        return h;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
     // 128-bit arithmetic
     // ═════════════════════════════════════════════════════════════════════
 
     // a·b = hi·2^62 + lo, 0 ≤ lo < 2^62. Requires 0 ≤ a, b < 2^62.
-    // Bounds (B = 2^31): p0 < 2^62, p1 < 2^63, p2 < 2^62,
-    // p0 + (p1 % B)·B < 2^63: no int64 overflow.
+    // Bounds (B = 2^31; a = a1·B + a0, b = b1·B + b0, all limbs < B):
+    // a0·b0 < 2^62, p1 = a1·b0 + a0·b1 < 2^63, a1·b1 < 2^62,
+    // a0·b0 + (p1 mod B)·B < 2^63: no int64 overflow.
     function mul128(int a, int b) : (int, int) {
         require(a >= 0);
         require(b >= 0);
         require(a < TWO62);
         require(b < TWO62);
 
-        int a1 = a / TWO31;
-        int a0 = a % TWO31;
-        int b1 = b / TWO31;
-        int b0 = b % TWO31;
-
-        int p0 = a0 * b0;
-        int p1 = a1 * b0 + a0 * b1;
-        int p2 = a1 * b1;
-
-        int lo = p0 + (p1 % TWO31) * TWO31;
-        int hi = p2 + p1 / TWO31 + lo / TWO62;
+        // Limbs are written inline, not as locals: inlined temporaries stay
+        // live until the end of the entrypoint (consensus stack limit).
+        // p1 = a1·b0 + a0·b1
+        int p1 = (a / TWO31) * (b % TWO31) + (a % TWO31) * (b / TWO31);
+        // lo = a0·b0 + (p1 mod B)·B
+        int lo = (a % TWO31) * (b % TWO31) + (p1 % TWO31) * TWO31;
+        // hi = a1·b1 + p1 div B + carry
+        int hi = (a / TWO31) * (b / TWO31) + p1 / TWO31 + lo / TWO62;
         lo = lo % TWO62;
         return (hi, lo);
     }
@@ -153,7 +175,12 @@ contract DexDeposit(
     }
 
     // Identifies THE vault of `token` (unique, balance = expected, borrow off)
-    // and checks its continuation at `out_idx` with balance `next_amount`.
+    // and checks its continuation with balance `next_amount`.
+    //
+    // Builder rule: the vault continuation is the FIRST output of its token
+    // (`OpCovOutputIdx(token, 0)`), i.e. the first entry of the token
+    // leader's `next_states`. Deriving the index instead of passing it saves
+    // stack items.
     function checkVault(
         byte[32] token,
         byte[32] owner,
@@ -161,9 +188,9 @@ contract DexDeposit(
         int sl,
         byte[32] h,
         int expected,
-        int next_amount,
-        int out_idx
+        int next_amount
     ) {
+        int out_idx = OpCovOutputIdx(token, 0);
         (int count, int vidx) = scanOwned(token, owner, pl, sl, h);
         require(count == 1);
 
@@ -190,11 +217,15 @@ contract DexDeposit(
     function deposit(
         State prev,
         State[] newStates,
-        int next_reserve_token,
+        Config cfg,
+        int next_reserve_a,
+        int next_reserve_b,
         int next_lp_vault,
         int next_lp_supply,
-        int token_vault_out,
-        int lp_vault_out
+        int a_pl,
+        int a_sl,
+        int b_pl,
+        int b_sl
     ) {
         require(newStates.length == 1);
         require(newStates[0].amm_id == prev.amm_id);
@@ -208,25 +239,19 @@ contract DexDeposit(
         require(OpCovOutputCount(prev.amm_id) == 1);
         int amm_in = OpCovInputIdx(prev.amm_id, 0);
         AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
-        require(a.initialized);
-        require(a.deposit_id == OpInputCovenantId(this.activeInputIndex));
-        require(OpCovInputCount(a.withdraw_id) == 0);
+        require(configHash(cfg) == a.config_hash);
+        // Non-zero by construction (it is our own covenant id): the AMM is
+        // therefore initialized.
+        require(cfg.deposit_id == OpInputCovenantId(this.activeInputIndex));
+        require(OpCovInputCount(cfg.withdraw_id) == 0);
 
         // ── AMM output state: only the accounting changes ──
         validateOutputStateWithInputTemplate(
             OpCovOutputIdx(prev.amm_id, 0),
             AmmState {
-                initialized: a.initialized,
-                token_id: a.token_id,
-                lp_token_id: a.lp_token_id,
-                kas_pool_id: a.kas_pool_id,
-                deposit_id: a.deposit_id,
-                withdraw_id: a.withdraw_id,
-                modules_hash: a.modules_hash,
-                token_prefix_len: a.token_prefix_len,
-                token_suffix_len: a.token_suffix_len,
-                token_hash: a.token_hash,
-                reserve_token: next_reserve_token,
+                config_hash: a.config_hash,
+                reserve_a: next_reserve_a,
+                reserve_b: next_reserve_b,
                 lp_vault: next_lp_vault,
                 lp_supply: next_lp_supply
             },
@@ -236,37 +261,27 @@ contract DexDeposit(
             amm_hash
         );
 
-        // ── Both vaults: identity + continuation ──
-        checkVault(
-            a.token_id, prev.amm_id, a.token_prefix_len, a.token_suffix_len, a.token_hash,
-            a.reserve_token, next_reserve_token, token_vault_out
-        );
-        checkVault(
-            a.lp_token_id, prev.amm_id, lp_prefix_len, lp_suffix_len, lp_hash,
-            a.lp_vault, next_lp_vault, lp_vault_out
-        );
-
-        // ── KAS reserve ──
-        require(OpCovInputCount(a.kas_pool_id) == 1);
-        require(OpCovOutputCount(a.kas_pool_id) == 1);
-        int k_in = tx.inputs[OpCovInputIdx(a.kas_pool_id, 0)].value;
-        int k_out = tx.outputs[OpCovOutputIdx(a.kas_pool_id, 0)].value;
+        // ── The three vaults: identity + continuation ──
+        // (each continuation must be the first output of its token)
+        checkVault(cfg.token_a_id, prev.amm_id, a_pl, a_sl, cfg.token_a_hash, a.reserve_a, next_reserve_a);
+        checkVault(cfg.token_b_id, prev.amm_id, b_pl, b_sl, cfg.token_b_hash, a.reserve_b, next_reserve_b);
+        checkVault(cfg.lp_token_id, prev.amm_id, lp_prefix_len, lp_suffix_len, lp_hash, a.lp_vault, next_lp_vault);
 
         // ── Formula ──
-        int dk = k_out - k_in;
-        int dt = next_reserve_token - a.reserve_token;
+        int da = next_reserve_a - a.reserve_a;
+        int db = next_reserve_b - a.reserve_b;
         int dl = a.lp_vault - next_lp_vault;
-        require(dk > 0);
-        require(dt > 0);
+        require(da > 0);
+        require(db > 0);
         require(dl > 0);
 
         if (a.lp_supply == 0) {
             int minted = dl + MIN_LIQUIDITY;
-            requireMulLe(minted, minted, dk, dt);
+            requireMulLe(minted, minted, da, db);
             require(next_lp_supply == minted);
         } else {
-            requireMulLe(dl, k_in, dk, a.lp_supply);
-            requireMulLe(dl, a.reserve_token, dt, a.lp_supply);
+            requireMulLe(dl, a.reserve_a, da, a.lp_supply);
+            requireMulLe(dl, a.reserve_b, db, a.lp_supply);
             require(next_lp_supply == a.lp_supply + dl);
         }
     }
