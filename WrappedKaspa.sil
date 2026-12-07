@@ -1,0 +1,253 @@
+pragma silverscript ^0.1.0;
+
+// ═════════════════════════════════════════════════════════════════════════════
+// WrappedKaspa — 1:1 KAS-backed KCC20 token (WKAS)
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
+//
+// WKAS is an ordinary KCC20 token (DEX/kcc20.sil). This covenant is its
+// "bank":
+//
+//   * the bank's own UTXO VALUE holds the KAS that back the WKAS in
+//     circulation (a covenant UTXO cannot be forged);
+//   * the bank owns the WKAS VAULT: a KCC20 UTXO (owner = this covenant,
+//     0x04, borrow disabled) holding every WKAS not in circulation.
+//
+// The KCC20 standard of DEX/kcc20.sil has no mint and no burn, and its
+// PublicMint can be called by anyone. So, exactly like the DEX LP token, the
+// WHOLE WKAS supply is minted ONCE, at `init`, into the vault:
+//
+//   wrap   ("mint") : the user adds X sompi to the bank; X WKAS leave the
+//                     vault (to whoever the transaction builder chooses).
+//   unwrap ("burn") : the user returns X WKAS to the vault; X sompi leave the
+//                     bank (to whoever the transaction builder chooses).
+//
+// 1 WKAS = 1 sompi (8 decimals, like KAS). Both directions use one rule:
+//
+//     KAS_out − KAS_in  ==  vault_in − vault_out
+//
+// Invariant (by induction from `init`):
+//     bank value = initial dust + (total supply − vault balance)
+//                = initial dust + WKAS in circulation.
+// Every WKAS in circulation is therefore backed by exactly one sompi in the
+// bank, and an unwrap can never take the bank below its initial dust.
+//
+// Who receives the WKAS (wrap) or the KAS (unwrap) is chosen by the
+// transaction builder: the WKAS returned on an unwrap come from UTXOs that
+// their owners must sign (KCC20 rules), so only a WKAS holder can unwrap
+// their own WKAS.
+//
+// Entrypoints:
+//
+//   init      once only: the WKAS PublicMint (remaining == total) mints the
+//             WHOLE supply into the vault and ends with remaining = 0.
+//   exchange  wrap or unwrap (sign of the change). An exchange that changes
+//             nothing is refused (it would move the bank UTXO for free and
+//             invalidate pending exchanges).
+//
+// Like the DEX vaults, the vault is identified by an exhaustive scan (exactly
+// one WKAS input owned by the bank) AND by its balance pinned in the state, so
+// a look-alike is only accepted if it holds exactly the same balance.
+//
+// Contention: the bank is a single UTXO, so about one wrap / unwrap per block
+// for the whole network. Several banks sharing the same WKAS token (shards)
+// would remove that limit; they are not part of this draft.
+// ═════════════════════════════════════════════════════════════════════════════
+
+contract WrappedKaspa(
+    // ── WKAS token templates (compiled into the code) ──
+    // KCC20 template of WKAS.
+    int wkas_prefix_len,
+    int wkas_suffix_len,
+    byte[32] wkas_hash,
+    // PublicMint template of WKAS (used by `init` only).
+    int pm_prefix_len,
+    int pm_suffix_len,
+    byte[32] pm_hash,
+
+    // ── Initial state ──
+    byte[32] init_wkas_token_id,   // covenant id of the WKAS token
+    int init_total                 // total WKAS supply (minted into the vault at init)
+) {
+    bool initialized = false;
+    byte[32] wkas_token_id = init_wkas_token_id;
+    int vault_balance = init_total;            // exact balance of the WKAS vault
+
+    // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
+    struct KCC20State {
+        byte[32] kcc20_template;
+        int amount;
+        byte[32] owner;
+        byte owner_scheme;
+        byte borrow_scheme;
+        byte[32] borrow_guard;
+        byte[32] extension_commitment;
+    }
+
+    // PublicMint (DEX/mint.sil): two generated fields, then declared fields.
+    struct PublicMintState {
+        byte[32] kcc20_template;
+        byte[32] public_mint_template;
+        int remaining;
+        int mint_amount;
+        pubkey owner;
+        byte[32] extension_commitment;
+    }
+
+    byte constant OWNER_COVENANT_ID = 0x04;
+    byte constant BORROW_DISABLED = 0x00;
+    byte[32] constant ZERO32 = byte[32](0x0000000000000000000000000000000000000000000000000000000000000000);
+
+    // ≥ 1 + MAX_DELEGATES of the WKAS token type.
+    int constant MAX_KCC20_SCAN = 10;
+
+    // Largest supply handled (< 2^62, above the ~2.87·10^18 sompi KAS supply).
+    int constant MAX_TOTAL = 4611686018427387903;
+
+    // ═════════════════════════════════════════════════════════════════════
+    // INIT — once only
+    // ═════════════════════════════════════════════════════════════════════
+    //
+    // Transaction:
+    //   inputs  : WrappedKaspa (not initialized), WKAS PublicMint
+    //             (remaining == total), funding input(s)
+    //   outputs : WrappedKaspa' (initialized), PublicMint' (remaining = 0),
+    //             WKAS vault (total, owner = this bank, borrow off)
+    //
+    // wkas_prefix / wkas_suffix: the WKAS KCC20 template bytes (no WKAS KCC20
+    // input exists yet), checked against wkas_hash.
+    #[covenant(binding = auth, from = 1, to = 1, groups = single)]
+    function init(State prev, State[] newStates, int pm_in, byte[] wkas_prefix, byte[] wkas_suffix) {
+        require(newStates.length == 1);
+        State next = newStates[0];
+
+        require(!prev.initialized);
+        require(next.initialized);
+        require(next.wkas_token_id == prev.wkas_token_id);
+        require(next.vault_balance == prev.vault_balance);
+        require(prev.vault_balance > 0);
+        require(prev.vault_balance <= MAX_TOTAL);
+        require(tx.outputs[OpAuthOutputIdx(this.activeInputIndex, 0)].value
+            >= tx.inputs[this.activeInputIndex].value);
+
+        byte[32] myCovId = OpInputCovenantId(this.activeInputIndex);
+
+        // The WKAS PublicMint is spent through `mint`: continuation at
+        // auth-output 0, KCC20 recipient at auth-output 1. remaining == total
+        // on input and 0 on output: no WKAS can ever be minted again (a
+        // `split` would leave remaining ≥ half, so that path is excluded).
+        require(OpInputCovenantId(pm_in) == prev.wkas_token_id);
+        PublicMintState pm = readInputStateWithTemplate(pm_in, pm_prefix_len, pm_suffix_len, pm_hash);
+        require(pm.kcc20_template == wkas_hash);
+        require(pm.remaining == prev.vault_balance);
+
+        validateOutputStateWithInputTemplate(
+            OpAuthOutputIdx(pm_in, 0),
+            PublicMintState {
+                kcc20_template: pm.kcc20_template,
+                public_mint_template: pm.public_mint_template,
+                remaining: 0,
+                mint_amount: pm.mint_amount,
+                owner: pm.owner,
+                extension_commitment: pm.extension_commitment
+            },
+            pm_in,
+            pm_prefix_len,
+            pm_suffix_len,
+            pm_hash
+        );
+
+        // The whole supply goes into the vault owned by this bank.
+        int vault_out = OpAuthOutputIdx(pm_in, 1);
+        validateOutputStateWithTemplate(
+            vault_out,
+            KCC20State {
+                kcc20_template: wkas_hash,
+                amount: prev.vault_balance,
+                owner: myCovId,
+                owner_scheme: OWNER_COVENANT_ID,
+                borrow_scheme: BORROW_DISABLED,
+                borrow_guard: ZERO32,
+                extension_commitment: pm.extension_commitment
+            },
+            wkas_prefix,
+            wkas_suffix,
+            wkas_hash
+        );
+        require(OpOutputCovenantId(vault_out) == prev.wkas_token_id);
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // EXCHANGE — wrap (KAS in, WKAS out) or unwrap (WKAS in, KAS out)
+    // ═════════════════════════════════════════════════════════════════════
+    //
+    // Wrap of X:
+    //   inputs  : WrappedKaspa, WKAS vault (WKAS leader), user's KAS
+    //   outputs : WrappedKaspa' (value + X), vault' (balance − X),
+    //             user's WKAS (X), KAS change
+    // Unwrap of X:
+    //   inputs  : WrappedKaspa, WKAS vault (leader), user's WKAS (signed
+    //             delegates), wallet (network fee)
+    //   outputs : WrappedKaspa' (value − X), vault' (balance + X),
+    //             [WKAS change], user's KAS (X)
+    //
+    // vault_out: index of the vault continuation.
+    #[covenant(binding = auth, from = 1, to = 1, groups = single)]
+    function exchange(State prev, State[] newStates, int vault_out) {
+        require(newStates.length == 1);
+        State next = newStates[0];
+
+        require(prev.initialized);
+        require(next.initialized);
+        require(next.wkas_token_id == prev.wkas_token_id);
+        require(next.vault_balance >= 0);
+
+        // Something must actually be exchanged (anti-griefing).
+        require(next.vault_balance != prev.vault_balance);
+
+        // ── 1 WKAS = 1 sompi ──
+        int kas_in = tx.inputs[this.activeInputIndex].value;
+        int kas_out = tx.outputs[OpAuthOutputIdx(this.activeInputIndex, 0)].value;
+        require(kas_out - kas_in == prev.vault_balance - next.vault_balance);
+
+        // ── The vault: unique, pinned balance, borrow off; continuation ──
+        byte[32] myCovId = OpInputCovenantId(this.activeInputIndex);
+        int total = OpCovInputCount(prev.wkas_token_id);
+        require(total <= MAX_KCC20_SCAN);
+        int count = 0;
+        int vidx = 0;
+        for (n, 0, total, MAX_KCC20_SCAN) {
+            int idx = OpCovInputIdx(prev.wkas_token_id, n);
+            KCC20State c = readInputStateWithTemplate(idx, wkas_prefix_len, wkas_suffix_len, wkas_hash);
+            if (c.owner == myCovId && c.owner_scheme == OWNER_COVENANT_ID) {
+                count = count + 1;
+                vidx = idx;
+            }
+        }
+        require(count == 1);
+
+        KCC20State v = readInputStateWithTemplate(vidx, wkas_prefix_len, wkas_suffix_len, wkas_hash);
+        require(v.amount == prev.vault_balance);
+        require(v.borrow_scheme == BORROW_DISABLED);
+
+        validateOutputStateWithInputTemplate(
+            vault_out,
+            KCC20State {
+                kcc20_template: wkas_hash,
+                amount: next.vault_balance,
+                owner: myCovId,
+                owner_scheme: OWNER_COVENANT_ID,
+                borrow_scheme: BORROW_DISABLED,
+                borrow_guard: v.borrow_guard,
+                extension_commitment: v.extension_commitment
+            },
+            vidx,
+            wkas_prefix_len,
+            wkas_suffix_len,
+            wkas_hash
+        );
+        require(OpOutputCovenantId(vault_out) == prev.wkas_token_id);
+        require(tx.outputs[vault_out].value >= tx.inputs[vidx].value);
+    }
+}

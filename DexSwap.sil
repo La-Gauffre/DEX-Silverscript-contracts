@@ -1,0 +1,385 @@
+pragma silverscript ^0.1.0;
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DexSwap — swap module of a token A / token B pool
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
+//
+// ONE single spending path (`swap`): the mere presence of this covenant
+// therefore guarantees that the logic below runs. DexAmm.delegate relies on
+// that guarantee to delegate the swap.
+//
+// This module checks EVERYTHING during a swap:
+//   * the AMM present is the one of this pool AND it designates us
+//     (cfg.swap_id, with cfg checked against the AMM's config_hash);
+//   * DexDeposit, DexWithdraw and any LP input are absent (the LP vault
+//     would otherwise be released without any check);
+//   * the AMM output state: config_hash and LP accounting unchanged, new
+//     reserves = values checked here;
+//   * vault A and vault B (identity + continuation);
+//   * the constant product with the LP fee;
+//   * the treasury fee.
+//
+// Fees, both on the token x that comes IN (Δx = increase of its reserve;
+// exactly one reserve must increase):
+//   * LP fee: fee_bps (0.5 % = 50) of Δx, kept in x's reserve:
+//       (A' − lpFee(ΔA⁺)) · (B' − lpFee(ΔB⁺)) ≥ A · B
+//   * treasury fee: treasury_bps (0.3 % = 30) of Δx, paid ON TOP, in token x,
+//     to a KCC20 output owned by the treasury (cfg.treasury_owner /
+//     cfg.treasury_scheme, fixed at pool creation). Two ways, chosen per
+//     transaction (`treasury_in`):
+//       (a) treasury_in = -1  a NEW KCC20 output owned by the treasury, borrow
+//                             disabled, amount = treasury_paid;
+//       (b) treasury_in ≥ 0   BORROW of an existing treasury UTXO (KCC20
+//                             "borrowed receive": it is the token-x leader,
+//                             no treasury signature). Its successor keeps the
+//                             same state with amount + treasury_paid.
+//                             Supported borrow schemes: those that keep
+//                             borrow_guard unchanged (amount-threshold,
+//                             Schnorr signature), not the hash chain.
+//
+// A swap where no reserve increases is refused: it would move the pool UTXO
+// for nothing and invalidate pending swaps (griefing).
+//
+// Transaction (A → B, treasury paid with a new UTXO):
+//   inputs  : DexAmm (delegate), DexSwap, vault A (A leader), trader's A,
+//             vault B (B leader), wallet (fees)
+//   outputs : DexAmm', DexSwap', vault A' (A + Δ), treasury A (fee),
+//             [A change], vault B' (B − y), trader's B
+// With a treasury borrow, the treasury UTXO is the token-A leader (first A
+// input) and its successor is the first A output (KCC20 rule).
+// ═════════════════════════════════════════════════════════════════════════════
+
+contract DexSwap(
+    // ── SHARED parameters (compiled into the code) ──
+    // DexAmm template: DexAmm does not hold this module's hash in its CODE
+    // (only inside its config commitment), so there is no circular dependency.
+    int amm_prefix_len,
+    int amm_suffix_len,
+    byte[32] amm_hash,
+    // LP fee, in 1/10000 of the incoming token (50 = 0.5 %).
+    int fee_bps,
+    // Treasury fee, in 1/10000 of the incoming token, on top (30 = 0.3 %).
+    int treasury_bps,
+
+    // ── Pool-specific ──
+    byte[32] init_amm_id
+) {
+    byte[32] amm_id = init_amm_id;   // covenant id of the AMM, frozen forever
+
+    // ⚠️ EXACT copy of DexAmm's state (order and types): positional encoding.
+    struct AmmState {
+        byte[32] config_hash;
+        int reserve_a;
+        int reserve_b;
+        int lp_vault;
+        int lp_supply;
+    }
+
+    // ⚠️ EXACT copy of DexAmm's `Config` (same hash order in configHash).
+    struct Config {
+        byte[32] token_a_id;      // covenant id of token A
+        byte[32] token_b_id;      // covenant id of token B
+        byte[32] lp_token_id;     // covenant id of the LP token
+        byte[32] swap_id;         // covenant id of DexSwap     (zero before init)
+        byte[32] deposit_id;      // covenant id of DexDeposit  (zero before init)
+        byte[32] withdraw_id;     // covenant id of DexWithdraw (zero before init)
+        byte[32] token_a_hash;    // KCC20 template hash of token A
+        byte[32] token_b_hash;    // KCC20 template hash of token B
+        byte[32] modules_hash;    // blake3(swap_hash ‖ deposit_hash ‖ withdraw_hash)
+        byte[32] treasury_owner;  // KCC20 owner of the treasury (key, key hash, script hash…)
+        byte treasury_scheme;     // KCC20 owner scheme of the treasury (0x00..0x04)
+    }
+
+    // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
+    struct KCC20State {
+        byte[32] kcc20_template;
+        int amount;
+        byte[32] owner;
+        byte owner_scheme;
+        byte borrow_scheme;
+        byte[32] borrow_guard;
+        byte[32] extension_commitment;
+    }
+
+    byte constant OWNER_COVENANT_ID = 0x04;
+    byte constant BORROW_DISABLED = 0x00;
+    byte[32] constant ZERO32 = byte[32](0x0000000000000000000000000000000000000000000000000000000000000000);
+
+    // ≥ 1 + MAX_DELEGATES of the largest supported KCC20 type (same value as
+    // DexDeposit / DexWithdraw).
+    int constant MAX_KCC20_SCAN = 10;
+
+    int constant BPS = 10000;
+    int constant TWO31 = 2147483648;
+    int constant TWO62 = 4611686018427387904;
+
+    // ═════════════════════════════════════════════════════════════════════
+    // Configuration commitment
+    // ═════════════════════════════════════════════════════════════════════
+
+    function configHash(Config c) : byte[32] {
+        byte[32] h = blake3(
+            byte[](c.token_a_id) + byte[](c.token_b_id) + byte[](c.lp_token_id)
+            + byte[](c.swap_id) + byte[](c.deposit_id) + byte[](c.withdraw_id)
+            + byte[](c.token_a_hash) + byte[](c.token_b_hash)
+            + byte[](c.modules_hash) + byte[](c.treasury_owner)
+            + byte[](c.treasury_scheme)
+        );
+        return h;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // 128-bit arithmetic and fees
+    // ═════════════════════════════════════════════════════════════════════
+
+    // a·b = hi·2^62 + lo, 0 ≤ lo < 2^62. Requires 0 ≤ a, b < 2^62.
+    // Bounds (B = 2^31; a = a1·B + a0, b = b1·B + b0, all limbs < B):
+    // a0·b0 < 2^62, p1 = a1·b0 + a0·b1 < 2^63, a1·b1 < 2^62,
+    // a0·b0 + (p1 mod B)·B < 2^63: no int64 overflow.
+    function mul128(int a, int b) : (int, int) {
+        require(a >= 0);
+        require(b >= 0);
+        require(a < TWO62);
+        require(b < TWO62);
+
+        // Limbs are written inline, not as locals: inlined temporaries stay
+        // live until the end of the entrypoint (consensus stack limit).
+        // p1 = a1·b0 + a0·b1
+        int p1 = (a / TWO31) * (b % TWO31) + (a % TWO31) * (b / TWO31);
+        // lo = a0·b0 + (p1 mod B)·B
+        int lo = (a % TWO31) * (b % TWO31) + (p1 % TWO31) * TWO31;
+        // hi = a1·b1 + p1 div B + carry
+        int hi = (a / TWO31) * (b / TWO31) + p1 / TWO31 + lo / TWO62;
+        lo = lo % TWO62;
+        return (hi, lo);
+    }
+
+    // require(a·b ≤ c·d), exact.
+    function requireMulLe(int a, int b, int c, int d) {
+        (int h1, int l1) = mul128(a, b);
+        (int h2, int l2) = mul128(c, d);
+        require(h1 < h2 || (h1 == h2 && l1 <= l2));
+    }
+
+    // ceil(x · bps / 10000) without overflow.
+    function feeOn(int x, int bps) : int {
+        require(x >= 0);
+        int f = (x / BPS) * bps + ((x % BPS) * bps + BPS - 1) / BPS;
+        return f;
+    }
+
+    // Reserve after a swap, minus the LP fee on what came IN (unchanged if it
+    // went out).
+    function adjusted(int before, int after, int bps) : int {
+        int adj = after > before ? after - feeOn(after - before, bps) : after;
+        return adj;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // Vaults and treasury
+    // ═════════════════════════════════════════════════════════════════════
+
+    // EXHAUSTIVE scan of the inputs of covenant `token`: number of UTXOs owned
+    // by `owner` and index of the last one found. Every input of this covenant
+    // must use the KCC20 template (a PublicMint of the same token would make
+    // the read fail: it must not be part of a DEX transaction).
+    function scanOwned(byte[32] token, byte[32] owner, int pl, int sl, byte[32] h) : (int, int) {
+        int total = OpCovInputCount(token);
+        require(total <= MAX_KCC20_SCAN);
+
+        int count = 0;
+        int found = 0;
+        for (n, 0, total, MAX_KCC20_SCAN) {
+            int idx = OpCovInputIdx(token, n);
+            KCC20State c = readInputStateWithTemplate(idx, pl, sl, h);
+            if (c.owner == owner && c.owner_scheme == OWNER_COVENANT_ID) {
+                count = count + 1;
+                found = idx;
+            }
+        }
+        return (count, found);
+    }
+
+    // Identifies THE vault of `token` (unique, balance = expected, borrow off)
+    // and checks its continuation at `out_idx` with balance `next_amount`.
+    // `out_idx` is an argument (not "first output of the token"): with a
+    // treasury borrow, KCC20 requires the TREASURY successor to be the first
+    // output of the token.
+    function checkVault(
+        byte[32] token,
+        byte[32] owner,
+        int pl,
+        int sl,
+        byte[32] h,
+        int expected,
+        int next_amount,
+        int out_idx
+    ) {
+        (int count, int vidx) = scanOwned(token, owner, pl, sl, h);
+        require(count == 1);
+
+        KCC20State v = readInputStateWithTemplate(vidx, pl, sl, h);
+        require(v.amount == expected);
+        require(v.borrow_scheme == BORROW_DISABLED);
+
+        require(next_amount >= 0);
+        KCC20State nv = KCC20State {
+            kcc20_template: h,
+            amount: next_amount,
+            owner: owner,
+            owner_scheme: OWNER_COVENANT_ID,
+            borrow_scheme: BORROW_DISABLED,
+            borrow_guard: v.borrow_guard,
+            extension_commitment: v.extension_commitment
+        };
+        validateOutputStateWithInputTemplate(out_idx, nv, vidx, pl, sl, h);
+        require(OpOutputCovenantId(out_idx) == token);
+        require(tx.outputs[out_idx].value >= tx.inputs[vidx].value);
+    }
+
+    // The treasury receives `paid` units of `token` (paid ≥ fee):
+    //   t_in < 0 : (a) a NEW output at t_out, owned by the treasury, borrow
+    //              disabled, amount = paid. Template and extension commitment
+    //              are taken from the token's leader input (KCC20 forces every
+    //              output of the token to share the leader's commitment).
+    //   t_in ≥ 0 : (b) BORROW of the treasury input t_in (its owner and scheme
+    //              must be the treasury's): the successor at t_out keeps the
+    //              same state with amount + paid.
+    function checkTreasury(
+        byte[32] token,
+        int pl,
+        int sl,
+        byte[32] h,
+        byte[32] t_owner,
+        byte t_scheme,
+        int fee,
+        int paid,
+        int t_out,
+        int t_in
+    ) {
+        require(paid >= fee);
+        require(OpOutputCovenantId(t_out) == token);
+        if (t_in < 0) {
+            int src = OpCovInputIdx(token, 0);
+            KCC20State leader = readInputStateWithTemplate(src, pl, sl, h);
+            validateOutputStateWithInputTemplate(t_out, KCC20State {
+                kcc20_template: h,
+                amount: paid,
+                owner: t_owner,
+                owner_scheme: t_scheme,
+                borrow_scheme: BORROW_DISABLED,
+                borrow_guard: ZERO32,
+                extension_commitment: leader.extension_commitment
+            }, src, pl, sl, h);
+        } else {
+            require(OpInputCovenantId(t_in) == token);
+            KCC20State t = readInputStateWithTemplate(t_in, pl, sl, h);
+            require(t.owner == t_owner);
+            require(t.owner_scheme == t_scheme);
+            validateOutputStateWithInputTemplate(t_out, KCC20State {
+                kcc20_template: h,
+                amount: t.amount + paid,
+                owner: t_owner,
+                owner_scheme: t_scheme,
+                borrow_scheme: t.borrow_scheme,
+                borrow_guard: t.borrow_guard,
+                extension_commitment: t.extension_commitment
+            }, t_in, pl, sl, h);
+        }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // SWAP
+    // ═════════════════════════════════════════════════════════════════════
+    //
+    // Arguments:
+    //   cfg                         pool configuration (checked against the hash)
+    //   next_reserve_a / _b         reserves after the swap
+    //   vault_a_out, vault_b_out    outputs of the vault continuations
+    //   treasury_out                output paying the treasury
+    //   treasury_in                 borrowed treasury input, or -1 for a new UTXO
+    //   treasury_paid               amount paid to the treasury (≥ fee)
+    //   a_pl, a_sl, b_pl, b_sl      template prefix / suffix lengths of A and B
+    //                               (untrusted, bound by the committed hashes)
+    #[covenant(binding = auth, from = 1, to = 1, groups = single)]
+    function swap(
+        State prev,
+        State[] newStates,
+        Config cfg,
+        int next_reserve_a,
+        int next_reserve_b,
+        int vault_a_out,
+        int vault_b_out,
+        int treasury_out,
+        int treasury_in,
+        int treasury_paid,
+        int a_pl,
+        int a_sl,
+        int b_pl,
+        int b_sl
+    ) {
+        require(newStates.length == 1);
+        require(newStates[0].amm_id == prev.amm_id);
+
+        // This module keeps at least its dust.
+        require(tx.outputs[OpAuthOutputIdx(this.activeInputIndex, 0)].value
+            >= tx.inputs[this.activeInputIndex].value);
+
+        // ── The AMM of this pool, which must designate us ──
+        require(OpCovInputCount(prev.amm_id) == 1);
+        require(OpCovOutputCount(prev.amm_id) == 1);
+        int amm_in = OpCovInputIdx(prev.amm_id, 0);
+        AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
+        require(configHash(cfg) == a.config_hash);
+        // Non-zero by construction (it is our own covenant id): the AMM is
+        // therefore initialized.
+        require(cfg.swap_id == OpInputCovenantId(this.activeInputIndex));
+        require(OpCovInputCount(cfg.deposit_id) == 0);
+        require(OpCovInputCount(cfg.withdraw_id) == 0);
+        require(OpCovInputCount(cfg.lp_token_id) == 0);
+        require(a.lp_supply > 0);
+
+        // ── AMM output state: only the reserves change ──
+        validateOutputStateWithInputTemplate(
+            OpCovOutputIdx(prev.amm_id, 0),
+            AmmState {
+                config_hash: a.config_hash,
+                reserve_a: next_reserve_a,
+                reserve_b: next_reserve_b,
+                lp_vault: a.lp_vault,
+                lp_supply: a.lp_supply
+            },
+            amm_in,
+            amm_prefix_len,
+            amm_suffix_len,
+            amm_hash
+        );
+
+        // ── Exactly one incoming token ──
+        bool a_in = next_reserve_a > a.reserve_a;
+        bool b_in = next_reserve_b > a.reserve_b;
+        require(a_in != b_in);
+
+        // ── LP fee and constant product ──
+        int a_adj = adjusted(a.reserve_a, next_reserve_a, fee_bps);
+        int b_adj = adjusted(a.reserve_b, next_reserve_b, fee_bps);
+        require(a_adj > 0);
+        require(b_adj > 0);
+        requireMulLe(a.reserve_a, a.reserve_b, a_adj, b_adj);
+
+        // ── Both reserves: vault identity + continuation ──
+        checkVault(cfg.token_a_id, prev.amm_id, a_pl, a_sl, cfg.token_a_hash, a.reserve_a, next_reserve_a, vault_a_out);
+        checkVault(cfg.token_b_id, prev.amm_id, b_pl, b_sl, cfg.token_b_hash, a.reserve_b, next_reserve_b, vault_b_out);
+
+        // ── Treasury fee, in the incoming token ──
+        if (a_in) {
+            checkTreasury(cfg.token_a_id, a_pl, a_sl, cfg.token_a_hash, cfg.treasury_owner, cfg.treasury_scheme,
+                feeOn(next_reserve_a - a.reserve_a, treasury_bps), treasury_paid, treasury_out, treasury_in);
+        } else {
+            checkTreasury(cfg.token_b_id, b_pl, b_sl, cfg.token_b_hash, cfg.treasury_owner, cfg.treasury_scheme,
+                feeOn(next_reserve_b - a.reserve_b, treasury_bps), treasury_paid, treasury_out, treasury_in);
+        }
+    }
+}

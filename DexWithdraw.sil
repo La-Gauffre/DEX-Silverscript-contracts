@@ -7,8 +7,8 @@ pragma silverscript ^0.1.0;
 // ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
 //
 // ONE single spending path (`withdraw`): the mere presence of this covenant
-// therefore guarantees that the logic below runs. DexAmm.liquidity relies on
-// that guarantee to delegate the economics.
+// therefore guarantees that the logic below runs. DexAmm.delegate relies on
+// that guarantee to delegate the operation.
 //
 // This module checks EVERYTHING during a withdrawal (same checks as
 // DexDeposit, with DexDeposit absent) and the formula:
@@ -21,7 +21,7 @@ pragma silverscript ^0.1.0;
 //   L' = L − dl ≥ MIN_LIQUIDITY   (locked LP never leave)
 //
 // Transaction:
-//   inputs  : DexAmm (liquidity), DexWithdraw, vault A, vault B, LP vault,
+//   inputs  : DexAmm (delegate), DexWithdraw, vault A, vault B, LP vault,
 //             withdrawer's LP (signed delegates), wallet (fees)
 //   outputs : DexAmm', DexWithdraw', vault A' (A − da), withdrawer's A,
 //             vault B' (B − db), withdrawer's B, LP vault' (V + dl),
@@ -57,17 +57,17 @@ contract DexWithdraw(
 
     // ⚠️ EXACT copy of DexAmm's `Config` (same hash order in configHash).
     struct Config {
-        byte[32] token_a_id;
-        byte[32] token_b_id;
-        byte[32] lp_token_id;
-        byte[32] deposit_id;
-        byte[32] withdraw_id;
-        byte[32] token_a_hash;
-        byte[32] token_b_hash;
-        byte[32] modules_hash;
-        byte[32] governance_id;
-        byte[32] treasury_hash;
-        int protocol_fee;
+        byte[32] token_a_id;      // covenant id of token A
+        byte[32] token_b_id;      // covenant id of token B
+        byte[32] lp_token_id;     // covenant id of the LP token
+        byte[32] swap_id;         // covenant id of DexSwap     (zero before init)
+        byte[32] deposit_id;      // covenant id of DexDeposit  (zero before init)
+        byte[32] withdraw_id;     // covenant id of DexWithdraw (zero before init)
+        byte[32] token_a_hash;    // KCC20 template hash of token A
+        byte[32] token_b_hash;    // KCC20 template hash of token B
+        byte[32] modules_hash;    // blake3(swap_hash ‖ deposit_hash ‖ withdraw_hash)
+        byte[32] treasury_owner;  // KCC20 owner of the treasury (key, key hash, script hash…)
+        byte treasury_scheme;     // KCC20 owner scheme of the treasury (0x00..0x04)
     }
 
     // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
@@ -100,10 +100,10 @@ contract DexWithdraw(
     function configHash(Config c) : byte[32] {
         byte[32] h = blake3(
             byte[](c.token_a_id) + byte[](c.token_b_id) + byte[](c.lp_token_id)
-            + byte[](c.deposit_id) + byte[](c.withdraw_id)
+            + byte[](c.swap_id) + byte[](c.deposit_id) + byte[](c.withdraw_id)
             + byte[](c.token_a_hash) + byte[](c.token_b_hash)
-            + byte[](c.modules_hash) + byte[](c.governance_id)
-            + byte[](c.treasury_hash) + byte[](c.protocol_fee as byte[8])
+            + byte[](c.modules_hash) + byte[](c.treasury_owner)
+            + byte[](c.treasury_scheme)
         );
         return h;
     }
