@@ -4,15 +4,15 @@ A constant-product AMM for **token A / token B** pairs (KCC20 / KCC20), written 
 
 Uploaded by **La Gauffre**.
 
-> ## ⚠️ AI-generated first draft — not audited, not for production
+> ## ⚠️ AI-generated first draft — not for production
 >
-> **The contracts and this document were produced by an AI assistant.** They are a **first draft**.
+> **The contracts, this document, the tests and the audit were produced with an AI assistant.** They are a **first draft**.
 >
-> - They have **not been audited**. They have only been exercised by a VM test suite (135 functional and adversarial tests, published in `test/`).
-> - They **must be reviewed several times**, by several people, before they can be considered final. Both the logic and the code need human review, especially the KCC20 interactions (including the treasury "borrowed receive"), the 128-bit arithmetic, the configuration commitment, the genesis / `init` flow and every "who may spend what" rule.
+> - **A security audit by an AI agent has been carried out**, in two rounds (an adversarial audit, then an independent review of the code). All its findings with a contract fix are fixed in this version. The tests (135 VM tests) and the audit report are in the [`test/`](test/) folder: [`test/TESTS.md`](test/TESTS.md) lists every test and [`test/SECURITY_AUDIT.md`](test/SECURITY_AUDIT.md) is the audit report.
+> - **An AI audit is not a human audit.** The contracts **must be reviewed several times, by several people**, before they can be considered final, especially the KCC20 interactions (including the treasury "borrowed receive"), the 128-bit arithmetic, the configuration commitment, the genesis / `init` flow and every "who may spend what" rule.
 > - **Do not deploy them or use them with real funds** until that review is complete and the open issues listed in §10 are resolved.
 >
-> This draft has already had real bugs, found by the tests or by review: an earlier `init` used `OpCovOutputCount` on genesis outputs and could never succeed, and an earlier `delegate` accepted any UTXO carrying a module's covenant id as that module, which let anyone drain a pool (now fixed, see §11). Expect more.
+> This draft has already had real bugs, found by the tests or by the audit: an earlier `init` used `OpCovOutputCount` on genesis outputs and could never succeed, and an earlier `delegate` accepted any UTXO carrying a module's covenant id as that module, which let anyone drain a pool (fixed, see §12). Expect more.
 
 ## Files
 
@@ -22,11 +22,45 @@ Uploaded by **La Gauffre**.
 | `DexSwap.sil` | Swap module: constant product, LP fee, treasury fee |
 | `DexDeposit.sil` | Liquidity deposit module: LP issued from the LP vault |
 | `DexWithdraw.sil` | Liquidity withdrawal module: LP returned to the LP vault |
-| `WrappedKaspa.sil` | Wrapped Kaspa (WKAS): a 1:1 KAS-backed KCC20 token, usable in the DEX like any other token (§12) |
+| `WrappedKaspa.sil` | Wrapped Kaspa (WKAS): a 1:1 KAS-backed KCC20 token, usable in the DEX like any other token (§11) |
+| `test/` | VM test suite (135 tests), test list (`TESTS.md`), audit report (`SECURITY_AUDIT.md`), campaign results and tools |
 
-**Note on paths.** Paths such as `DEX/test/…`, `DEX/ARCHITECTURE.md`, `DEX/kcc20.sil` or `DEX/contrats/…` below refer to the development workspace. Only the contracts and this README are published in this repository. The token standard (`kcc20.sil`, `mint.sil`) is not included.
+**Note on paths.** Paths such as `DEX/kcc20.sil`, `DEX/mint.sil` or `DEX/contrats/…` refer to the development workspace, where the contracts live in `DEX/contrats/` and the tests in `DEX/test/`. The token standard (`kcc20.sil`, `mint.sil`) is not included in this repository. The tests run inside the SilverScript workspace (see `test/TESTS.md`).
 
 **KAS.** Pools are token/token only. KAS are traded through **WKAS** (`WrappedKaspa.sil`), a KCC20 token backed 1:1 by KAS: a WKAS / token pool is an ordinary pool.
+
+---
+
+# How it all fits together
+
+**The pieces.** A pool is made of four covenants and three token UTXOs:
+
+```
+                 ┌──────────── DexAmm (state: config_hash, reserves, LP accounting)
+                 │               owns ──▶ vault A, vault B, LP vault   (KCC20 UTXOs)
+ one pool  ──────┤
+                 ├──────────── DexSwap      ┐
+                 ├──────────── DexDeposit   ├ modules: logic only, state = amm_id
+                 └──────────── DexWithdraw  ┘
+
+ WrappedKaspa (bank) ──owns──▶ WKAS vault   (KAS ⇄ WKAS, 1:1; WKAS is then an ordinary pool token)
+```
+
+- `DexAmm` is the pool's identity and accounting. It holds no logic for the operations: it only checks that the configuration is unchanged and that **exactly one of its own modules** (right covenant id, right code, bound to this pool) is spent with it.
+- Each **module** holds the complete rules of one operation and checks everything: the AMM's old and new state, the three vaults (found by scanning the token inputs), the formula, and the treasury fee for a swap.
+- The **vaults** are ordinary KCC20 UTXOs whose owner is the `DexAmm` covenant. KCC20 releases them whenever `DexAmm` is an input, so the module present is what makes their movement safe.
+- The **configuration** (token ids and templates, module ids and templates, treasury) is never stored in clear: `DexAmm` stores its hash, and every transaction passes the configuration as an argument, checked against that hash.
+
+**Life cycle.**
+1. **Create** the LP token (a `PublicMint` holding the whole LP supply) and a `DexAmm` UTXO whose configuration has zero module ids.
+2. **`init`** (once): creates the three modules with `amm_id` = this pool, records their covenant ids in the configuration hash, and mints the whole LP supply into the LP vault. No LP can ever be minted again.
+3. **Operations**: each one is a single transaction that spends `DexAmm` (`delegate`), exactly one module, the vaults involved and the user's tokens, and recreates all of them with their new state.
+   - **Swap**: the user's incoming tokens go to the vault, the outgoing ones come from the other vault; the constant product must hold after the 0.5 % LP fee, and 0.3 % of the incoming amount goes to the treasury.
+   - **Deposit**: the user adds A and B, and receives LP from the LP vault in proportion.
+   - **Withdrawal**: the user returns LP to the LP vault, and receives A and B in proportion.
+4. **KAS** enter and leave through `WrappedKaspa`: wrapping adds KAS to the bank and releases WKAS from its vault, unwrapping does the reverse. A WKAS / token pool is an ordinary pool.
+
+**Who trusts whom.** Every UTXO that releases value either checks the economics itself or requires a covenant that does: the vaults require `DexAmm`, `DexAmm` requires one of its modules (checked by covenant id **and** code), and each module requires its `DexAmm` (checked by state and configuration). The KCC20 token contracts run in every transaction too: they enforce token conservation and the owners' signatures. Details are in §4.
 
 ---
 
@@ -165,11 +199,11 @@ A covenant cannot see which entrypoint another covenant selected, only that it i
 
 | Covenant / path | Requires present | Forbids | Verifies itself |
 |---|---|---|---|
-| `DexAmm.delegate` | **Exactly one** of `DexSwap` / `DexDeposit` / `DexWithdraw` | — | Config hash, frozen, initialized; own dust |
+| `DexAmm.delegate` | **Exactly one** of `DexSwap` / `DexDeposit` / `DexWithdraw`, running its committed template and bound to this AMM | — | Config hash, frozen, initialized; own dust |
 | `DexSwap.swap` | `DexAmm` whose config designates it, vaults A and B, a treasury output | `DexDeposit`, `DexWithdraw`, **any** LP input | Config hash, AMM output state, both vaults, exactly one incoming token, constant product with LP fee, treasury fee |
 | `DexDeposit.deposit` | `DexAmm` whose config designates it, the three vaults | `DexWithdraw` | Config hash, AMM output state, three vaults, deposit formula |
 | `DexWithdraw.withdraw` | `DexAmm` whose config designates it, the three vaults | `DexDeposit` | Config hash, AMM output state, three vaults, withdrawal formula |
-| `DexAmm.init` | LP `PublicMint` input | Module ids already set | `A ≠ B ≠ LP`, module geneses, new config commitment, full LP mint into the LP vault |
+| `DexAmm.init` | LP `PublicMint` input | Module ids already set | `A ≠ B ≠ LP`, valid treasury, module geneses, new config commitment, full LP mint into the LP vault |
 
 ---
 
@@ -284,7 +318,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 
 | Inputs | Outputs |
 |---|---|
-| 0 `DexAmm`, `delegate(newStates, cfg)` | 0 `DexAmm′` |
+| 0 `DexAmm`, `delegate(…)` | 0 `DexAmm′` |
 | 1 `DexSwap`, `swap(…)` | 1 `DexSwap′` |
 | vault A (A leader, witness `0x00`) | vault A′ (A + Δ) at `vault_a_out` |
 | trader's A UTXOs (signed delegates), Δ + fee | treasury A (fee) at `treasury_out` |
@@ -309,7 +343,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 
 | Inputs | Outputs |
 |---|---|
-| 0 `DexAmm`, `delegate(newStates, cfg)` | 0 `DexAmm′` |
+| 0 `DexAmm`, `delegate(…)` | 0 `DexAmm′` |
 | 1 `DexDeposit`, `deposit(newStates, cfg, A′, B′, V′, L′, a_pl, a_sl, b_pl, b_sl)` | 1 `DexDeposit′` |
 | vault A (A leader) | vault A′ (A + da) |
 | depositor's A (signed delegate) | vault B′ (B + db) |
@@ -354,7 +388,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 2. **Vault outputs.** In a swap, pass the vault output indices (`vault_a_out`, `vault_b_out`). In a deposit or withdrawal, each vault continuation must be the **first output of its token**.
 3. **Treasury (swap).** Add the treasury output in the **incoming** token: right **after** this pool's vault continuation of that token (new UTXO), or right **before** it (borrowed successor, which is also the token's first output). Pass its index as `treasury_out`, the borrowed input as `treasury_in` (or `-1`), and the amount as `treasury_paid`. In borrow mode, keep several treasury UTXOs per token and pick a free one.
 4. **Token limits.** With the 2-delegate / 3-output type, each operation fits in ≤ 3 inputs and ≤ 3 outputs per token (in borrow mode, the trader can bring a single UTXO of the incoming token).
-5. **Configuration argument.** Pass the pool's real `Config` (rebuildable from the `init` transaction), to both `DexAmm.delegate` and the module. Any other value fails the hash check.
+5. **Configuration argument.** Pass the pool's real `Config` (rebuildable from the `init` transaction), to both `DexAmm.delegate` and the module. Any other value fails the hash check. `delegate` also takes the module's input index, the three module template hashes and the module's template prefix / suffix lengths.
 6. **No `PublicMint`** of A or B in a DEX transaction (§2).
 7. **Slippage.** Each transaction spends one specific `DexAmm` UTXO. If anything else touches the pool first, the transaction becomes invalid.
 8. **Genesis ids** of the modules must be computed exactly as KIP-20 does (outpoint of the authorizing input, output index, value, scriptPubKey).
@@ -386,43 +420,41 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 
 | Contract | Bytecode | State |
 |---|---|---|
-| `DexAmm` | ~3.2 KB | 69 bytes (5 fields) |
-| `DexSwap` | ~17.8 KB | 33 bytes |
-| `DexDeposit` | ~21.5 KB | 33 bytes |
+| `DexAmm` | ~3.5 KB | 69 bytes (5 fields) |
+| `DexSwap` | ~17.9 KB | 33 bytes |
+| `DexDeposit` | ~21.6 KB | 33 bytes |
 | `DexWithdraw` | ~21.2 KB | 33 bytes |
+| `WrappedKaspa` | ~7.5 KB | 44 bytes |
 
-These fit post-Toccata script limits. The **244-item consensus stack limit** drove several choices:
+These fit post-Toccata script limits. Transaction masses were measured with the consensus mass calculator (test NET1): every DEX and WKAS transaction fits the block limits (heaviest case: a swap with 10 inputs of a 9/10 token, ~181 000 compute mass out of 500 000). Each new output needs enough KAS dust to keep the storage mass under the limits: at least ~1 KAS for vault and treasury outputs (up to 5 KAS under the pre-Toccata standard cap). The **244-item consensus stack limit** drove several choices:
 - the configuration commitment (5 state fields);
 - every operation in its own module (the swap moved out of `DexAmm`);
 - template lengths as untrusted arguments;
 - `mul128` limbs written inline;
+- `delegate` reads only the present module's state (one templated read).
 - `DexSwap` forbids any LP input instead of scanning for the LP vault.
 
 ---
 
 ## 10. Known limitations and open issues (to resolve during review)
 
-1. **Not audited.** AI-generated first draft.
+1. **No human audit.** AI-generated first draft, audited by an AI agent only (see `test/SECURITY_AUDIT.md`).
 2. **Code duplication.** `AmmState`, `Config`, `configHash` and the helpers (`mul128`, `requireMulLe`, `scanOwned`, `checkVault`) are copied in several files and must be kept identical by hand (`checkVault` differs on purpose in `DexSwap`: explicit output index).
 3. **LP genesis trust.** If `TokenSeed` (not in the provided files) can create several `PublicMint`s for one covenant id, `init` cannot prove that the total LP supply equals `lp_total`. This needs on-chain proof or an off-chain history check.
 4. **`init` front-running.** `PublicMint.mint` / `split` are public: anyone can mint or split part of the LP supply before `init`, which makes the pool impossible to initialize (DoS, no theft).
-5. **Front-end trust.** Whitelisting of token templates, correct configuration (treasury included) and `modules_hash`, correct genesis construction (single output per covenant id), one official pool per pair, display of only fully consistent pools.
+5. **Front-end trust.** Whitelisting of token templates, correct configuration (treasury included) and `modules_hash`, one official pool per pair, display of only fully consistent pools. The **genesis of `DexAmm` and of the WKAS bank must have a single output** per covenant id: an extra output with the same id, which only the deployer can create, would release the vaults without the contract running. No contract can detect it, so indexers must check it.
 6. **Singleton contention.** One operation per pool per `DexAmm` UTXO, so in practice about one per block. In treasury borrow mode, also one swap per treasury UTXO per block, across all pools of that token.
 7. **Treasury key.** The treasury owner cannot be changed. A lost key loses the accumulated fees (not the reserves). A multisig (P2SH) treasury is recommended.
 8. **KAS through WKAS.** `MIN_LIQUIDITY` is still to be confirmed; `lp_total` must be at least `2⁶² − 1` (enforced by `init`).
 9. **No multi-hop routing in one transaction** through two pools sharing a token has been designed or tested.
-10. **Transaction mass.** A swap carries ~3 + 18 KB of covenant scripts plus ~4 KB per token input; a deposit ~3 + 21 KB plus up to 30 token inputs. Mass and storage mass (dust of new UTXOs, including treasury UTXOs) are not yet measured against network limits.
+10. **Transaction mass.** Measured (§9), but standardness rules and mempool behaviour were not tested on a live node.
 11. **Stack headroom is thin.** Any addition to a module may hit the 244-item limit again.
-12. **Untested areas**:
-    - arithmetic at the 2⁶² bounds;
-    - long sequences of swaps (monotonic `k`);
-    - several pools in one transaction;
-    - a `PublicMint` present in a DEX transaction.
+12. **Untested areas**: a `PublicMint` present in a DEX transaction, multi-hop routes, and a wrap and a swap combined with the treasury in borrow mode. (Arithmetic at the 2⁶² bounds, long random sequences of operations and several pools in one transaction are tested.)
 13. **Genesis-output opcodes.** `OpCovOutputCount` does not see genesis outputs (this was the bug fixed in `init`).
 
 ---
 
-## 12. Wrapped Kaspa (WKAS) — `WrappedKaspa.sil`
+## 11. Wrapped Kaspa (WKAS) — `WrappedKaspa.sil`
 
 WKAS is an **ordinary KCC20 token** (`DEX/kcc20.sil`), backed **1:1 by KAS**: 1 WKAS = 1 sompi (8 decimals, like KAS). The `WrappedKaspa` covenant is its "bank":
 
@@ -453,7 +485,7 @@ WKAS is an **ordinary KCC20 token** (`DEX/kcc20.sil`), backed **1:1 by KAS**: 1 
 | Wrap X | `WrappedKaspa`, WKAS vault (leader), user's KAS | `WrappedKaspa′` (value + X), vault′ (balance − X), user's WKAS (X), KAS change |
 | Unwrap X | `WrappedKaspa`, WKAS vault (leader), user's WKAS (signed delegates), wallet | `WrappedKaspa′` (value − X), vault′ (balance + X), [WKAS change], user's KAS (X) |
 
-A wrap and a swap can share one transaction (the bank's vault and the pool's WKAS vault are found by owner and do not interfere), so "KAS → token" can be a single user operation. This combination is not tested yet.
+A wrap and a swap can share one transaction (the bank's vault and the pool's WKAS vault are found by owner and do not interfere), so "KAS → token" can be a single user operation (tested).
 
 **Size:** ~7.5 KB bytecode, 44-byte state.
 
@@ -464,19 +496,30 @@ A wrap and a swap can share one transaction (the bank's vault and the pool's WKA
 
 ---
 
-## 11. Test status
+## 12. Tests and audit
 
-The `test/` folder contains 135 VM tests: 76 functional A/B tests and 59 adversarial security tests (fee bypass, pool drain, LP accounting, economic attacks, cross-contract and malicious-token scenarios, Kaspa execution properties, access control, stateful invariant fuzzing with tens of thousands of VM transactions, an independent review round, and transaction mass against the network limits). The list is in `test/TESTS.md` and the audit report in `test/SECURITY_AUDIT.md`. Its findings are fixed in this version: one critical (a rogue output in a module's genesis group could drain the pool through `delegate`), two medium (shared treasury output; a reserve pushed to 2⁶² froze the pool) and two low (LP supply exhaustion; an unusable treasury accepted at `init`). The tests run inside the SilverScript workspace (see `test/TESTS.md`). In each pair, an honest transaction is accepted by every input (all tokens executed, including the KCC20 borrowed receive), and a variant with one wrong parameter is rejected by the intended contract alone. They cover:
-- mint and burn;
-- swaps A→B and B→A, no-op and one-sided swaps, a swap without `DexSwap`;
-- **the treasury fee**: exact, 1 unit too low, wrong owner, wrong token, overpayment, 1-unit swaps, in both modes (new UTXO and borrow), including a borrow of a UTXO that is not the treasury's;
-- vault attacks;
-- forged configurations;
-- AMM ↔ module links;
-- `init`, including `A = B` and `LP = A`;
-- mixed token types (2/3, the KaspaRocket 9/10 token, and a 20/20 test variant), and the DEX's own 10-input limit;
-- **Wrapped Kaspa**: `init` (whole supply minted into the vault), wrap, unwrap (including all WKAS in circulation), 1 unit too many each way, no-op exchange, vault stolen without the bank, vault look-alikes (wrong balance, exact copy), borrow-enabled vault, double `init`.
+Everything is in the [`test/`](test/) folder.
 
-All pass. A manual mutation check removes key checks of `DexSwap` and `WrappedKaspa` one by one; each is caught by at least one test, except two redundant ones: the treasury owner check in borrow mode (the successor's state is validated with the treasury owner anyway) and `remaining == total` in the WKAS `init` (implied by "minted = total and remaining becomes 0").
+**Audit.** A security audit was carried out by an AI agent, in two rounds:
+1. an adversarial audit (threat model, attack surfaces, exploit attempts written as tests);
+2. an independent review of the code, without the first round's conclusions, whose findings were each reproduced by an executable exploit test before being fixed.
+
+The report is [`test/SECURITY_AUDIT.md`](test/SECURITY_AUDIT.md). Findings fixed in this version:
+
+| Severity | Finding |
+|---|---|
+| CRITICAL | A rogue output added to a module's genesis group (anyone can submit `init`) shared the module's covenant id and could be spent as "the module", draining the pool. `delegate` now checks the module's code |
+| MEDIUM | One treasury output could satisfy several pools in one transaction (fee under-payment). The treasury output is now bound to the pool's vault output |
+| MEDIUM | A reserve pushed to 2⁶² or more froze the pool. Every module now keeps reserves below 2⁶² |
+| LOW | The pre-minted LP supply could run out. `init` now requires `lp_total ≥ 2⁶² − 1` |
+| LOW | `init` accepted an unusable treasury. It now checks the treasury scheme and owner |
+
+Open operational points (deployment tooling, genesis checks, `init` front-running, stray assets sent to a pool) are listed in the report and in §10.
+
+**Tests.** 135 VM tests, all passing, listed in [`test/TESTS.md`](test/TESTS.md). Every input of every transaction is executed on the Kaspa script engine, token contracts included.
+- **76 functional A/B tests**: for each scenario, an honest transaction accepted by every input, and a variant with one wrong parameter rejected by the intended contract. They cover mint and burn of LP, swaps both ways, the treasury fee in both modes, vault attacks, forged configurations, AMM ↔ module links, `init`, mixed token types (2/3, 9/10, 20/20) and Wrapped Kaspa.
+- **59 adversarial security tests**: fee bypass, pool drain, LP accounting, economic attacks, cross-contract and malicious-token scenarios, Kaspa execution properties (argument tampering, sighash types, dust), access control, the independent-review exploits, and transaction mass against the network limits.
+- **Invariant fuzzing**: random sequences of swaps, deposits, withdrawals, wraps and unwraps by several users, with all invariants checked at every step (tens of thousands of VM transactions, no violation).
+- **Mutation testing**: every `require` of the contracts is deleted or altered one at a time and the suite is run against each mutant. On 203 mutants, every mutant of `DexDeposit`, `DexWithdraw` and `WrappedKaspa` is caught; surviving mutants of `DexAmm.init` and `DexSwap` show checks that no test yet exercises alone, and are being turned into new tests.
 
 Passing tests do not prove security. They only show that the scenarios listed behave as intended.
