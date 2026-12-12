@@ -1,0 +1,101 @@
+diff -ru -x R ../../contrats/DexAmm.sil proposed-fixes/contrats/DexAmm.sil
+--- ../../contrats/DexAmm.sil	2026-12-12 14:11:54
++++ proposed-fixes/contrats/DexAmm.sil	2026-12-12 14:36:16
+@@ -217,6 +217,12 @@
+         require(next.lp_supply == 0);
+ 
+         byte[32] myCovId = OpInputCovenantId(this.activeInputIndex);
++
++        // Treasury: a valid KCC20 owner scheme (otherwise no swap could
++        // ever pay it), and not this AMM itself (independent review IR6).
++        require(unsigned(cfg.treasury_scheme) <= unsigned(OWNER_COVENANT_ID));
++        require(cfg.treasury_owner != myCovId);
++
+         ModuleState linked = ModuleState { amm_id: myCovId };
+ 
+         // ── Modules: right template, pointing at this AMM ──
+@@ -307,7 +313,17 @@
+     // state, and checks the configuration, the vaults and the formulas of
+     // its operation. Here: only the configuration and the module presence.
+     #[covenant(binding = auth, from = 1, to = 1, groups = single)]
+-    function delegate(State prev, State[] newStates, Config cfg) {
++    function delegate(
++        State prev,
++        State[] newStates,
++        Config cfg,
++        int module_in,
++        byte[32] swap_hash,
++        byte[32] deposit_hash,
++        byte[32] withdraw_hash,
++        int module_prefix_len,
++        int module_suffix_len
++    ) {
+         require(newStates.length == 1);
+         require(configHash(cfg) == prev.config_hash);
+         require(newStates[0].config_hash == prev.config_hash);
+@@ -318,5 +334,23 @@
+         int dep = OpCovInputCount(cfg.deposit_id);
+         int wd = OpCovInputCount(cfg.withdraw_id);
+         require(sw + dep + wd == 1);
++
++        // The present module must run its COMMITTED template and point at
++        // this AMM (independent review IR1). Counting covenant ids is not
++        // enough: anyone submitting `init` can add extra outputs, with any
++        // script, to a module's genesis group; they share the module's
++        // covenant id and would otherwise be accepted as "the" module.
++        require(blake3(byte[](swap_hash) + byte[](deposit_hash) + byte[](withdraw_hash)) == cfg.modules_hash);
++        byte[32] mid = OpInputCovenantId(module_in);
++        byte[32] mh = swap_hash;
++        if (mid == cfg.deposit_id) {
++            mh = deposit_hash;
++        } else if (mid == cfg.withdraw_id) {
++            mh = withdraw_hash;
++        } else {
++            require(mid == cfg.swap_id);
++        }
++        ModuleState m = readInputStateWithTemplate(module_in, module_prefix_len, module_suffix_len, mh);
++        require(m.amm_id == OpInputCovenantId(this.activeInputIndex));
+     }
+ }
+diff -ru -x R ../../contrats/DexDeposit.sil proposed-fixes/contrats/DexDeposit.sil
+--- ../../contrats/DexDeposit.sil	2026-12-07 20:00:45
++++ proposed-fixes/contrats/DexDeposit.sil	2026-12-12 14:36:16
+@@ -239,6 +239,10 @@
+         require(OpCovOutputCount(prev.amm_id) == 1);
+         int amm_in = OpCovInputIdx(prev.amm_id, 0);
+         AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
++        // Reserves stay inside the 128-bit arithmetic domain: a reserve
++        // ≥ 2^62 would make every later operation fail (independent review IR3).
++        require(next_reserve_a < TWO62);
++        require(next_reserve_b < TWO62);
+         require(configHash(cfg) == a.config_hash);
+         // Non-zero by construction (it is our own covenant id): the AMM is
+         // therefore initialized.
+diff -ru -x R ../../contrats/DexSwap.sil proposed-fixes/contrats/DexSwap.sil
+--- ../../contrats/DexSwap.sil	2026-12-12 14:11:43
++++ proposed-fixes/contrats/DexSwap.sil	2026-12-12 14:36:16
+@@ -346,6 +346,10 @@
+         require(OpCovOutputCount(prev.amm_id) == 1);
+         int amm_in = OpCovInputIdx(prev.amm_id, 0);
+         AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
++        // Reserves stay inside the 128-bit arithmetic domain: a reserve
++        // ≥ 2^62 would make every later operation fail (independent review IR3).
++        require(next_reserve_a < TWO62);
++        require(next_reserve_b < TWO62);
+         require(configHash(cfg) == a.config_hash);
+         // Non-zero by construction (it is our own covenant id): the AMM is
+         // therefore initialized.
+diff -ru -x R ../../contrats/DexWithdraw.sil proposed-fixes/contrats/DexWithdraw.sil
+--- ../../contrats/DexWithdraw.sil	2026-12-07 20:00:45
++++ proposed-fixes/contrats/DexWithdraw.sil	2026-12-12 14:36:16
+@@ -231,6 +231,10 @@
+         require(OpCovOutputCount(prev.amm_id) == 1);
+         int amm_in = OpCovInputIdx(prev.amm_id, 0);
+         AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
++        // Reserves stay inside the 128-bit arithmetic domain: a reserve
++        // ≥ 2^62 would make every later operation fail (independent review IR3).
++        require(next_reserve_a < TWO62);
++        require(next_reserve_b < TWO62);
+         require(configHash(cfg) == a.config_hash);
+         // Non-zero by construction (it is our own covenant id): the AMM is
+         // therefore initialized.

@@ -1,0 +1,42 @@
+=== seed 3
+test inv1_pool_random_sequences ...   seed 3: final reserves A=1172168095753498776 B=28908626220250, L=5041763825787700, holders=25, treasury fees A=10861853776694241 B=435816238457
+✓ INV1: 1158 steps (swaps A→B 275, B→A 243, deposits 266, withdrawals 374), 2690 VM transactions, all invariants held; 342 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 3: final circulating WKAS = 42671918846311, holders = 44
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.14s
+=== seed 4
+test inv1_pool_random_sequences ...   seed 4: final reserves A=47408539513465899 B=1237772908049913287, L=209006800725467780, holders=26, treasury fees A=229767039093090 B=17434665263927208
+✓ INV1: 1250 steps (swaps A→B 266, B→A 289, deposits 312, withdrawals 383), 2883 VM transactions, all invariants held; 250 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 4: final circulating WKAS = 43709015733210, holders = 48
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.37s
+=== seed 5
+test inv1_pool_random_sequences ...   seed 5: final reserves A=62379670737875513 B=1050091468967231656, L=219991053927878921, holders=20, treasury fees A=926826543102870 B=6350612307988356
+✓ INV1: 1254 steps (swaps A→B 264, B→A 295, deposits 303, withdrawals 392), 2900 VM transactions, all invariants held; 246 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 5: final circulating WKAS = 54770902282837, holders = 42
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.27s
+=== seed 6
+test inv1_pool_random_sequences ...   seed 6: final reserves A=1170136959412422352 B=4699389392716212, L=61987068478941978, holders=32, treasury fees A=4517975983664611 B=16359449122506
+✓ INV1: 1363 steps (swaps A→B 329, B→A 326, deposits 323, withdrawals 385), 3111 VM transactions, all invariants held; 137 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 6: final circulating WKAS = 39317241703002, holders = 39
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.96s
+=== seed 11
+test inv1_pool_random_sequences ...   seed 11: final reserves A=1317720666290033812 B=51380127398635355, L=215778222160960573, holders=26, treasury fees A=8063797741547454 B=589328788734332
+✓ INV1: 1325 steps (swaps A→B 321, B→A 312, deposits 326, withdrawals 366), 3016 VM transactions, all invariants held; 175 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 11: final circulating WKAS = 44600948046141, holders = 38
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.77s
+=== seed 12
+test inv1_pool_random_sequences ...   seed 12: final reserves A=1153087274437208195 B=984788487361048132, L=917466153816170571, holders=24, treasury fees A=4797525754365692 B=6047258517517567
+✓ INV1: 1183 steps (swaps A→B 270, B→A 281, deposits 300, withdrawals 332), 2698 VM transactions, all invariants held; 317 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 12: final circulating WKAS = 41339049071615, holders = 38
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.93s
+=== seed 13
+test inv1_pool_random_sequences ...   seed 13: final reserves A=16082591545382688 B=1185832571668083967, L=118711264521919504, holders=28, treasury fees A=1121341152108970 B=8751640586234801
+✓ INV1: 1167 steps (swaps A→B 251, B→A 284, deposits 248, withdrawals 384), 2718 VM transactions, all invariants held; 333 operations skipped because they would push a reserve above the 2^61 test bound
+test inv2_wkas_random_sequences ...   seed 13: final circulating WKAS = 45377053298860, holders = 39
+✓ INV2: 1500 wrap/unwrap steps, 3000 VM transactions; collateral = circulating WKAS at every step, every +1 extraction refused
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.60s

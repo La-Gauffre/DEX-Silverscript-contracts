@@ -1,52 +1,21 @@
 pragma silverscript ^0.1.0;
 
-// ═════════════════════════════════════════════════════════════════════════════
-// DexWithdraw — liquidity withdrawal module of a token A / token B pool
-// ═════════════════════════════════════════════════════════════════════════════
-//
-// ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
-//
-// ONE single spending path (`withdraw`): the mere presence of this covenant
-// therefore guarantees that the logic below runs. DexAmm.delegate relies on
-// that guarantee to delegate the operation.
-//
-// This module checks EVERYTHING during a withdrawal (same checks as
-// DexDeposit, with DexDeposit absent) and the formula:
-//
-//   dl = V' − V       LP returned to the LP vault
-//   da = A − A'       token A taken from vault A
-//   db = B − B'       token B taken from vault B
-//
-//   da · L ≤ dl · A   and   db · L ≤ dl · B
-//   L' = L − dl ≥ MIN_LIQUIDITY   (locked LP never leave)
-//
-// Transaction:
-//   inputs  : DexAmm (delegate), DexWithdraw, vault A, vault B, LP vault,
-//             withdrawer's LP (signed delegates), wallet (fees)
-//   outputs : DexAmm', DexWithdraw', vault A' (A − da), withdrawer's A,
-//             vault B' (B − db), withdrawer's B, LP vault' (V + dl),
-//             [LP change]
-//   (each vault continuation must be the first output of its token)
-// ═════════════════════════════════════════════════════════════════════════════
+// DexWithdraw — withdrawal module of one pool. The user returns LP to the
+// pool's LP vault and receives A and B in proportion to the reserves
+// (rounded in the pool's favour).
 
 contract DexWithdraw(
-    // ── SHARED parameters (compiled into the code) ──
-    // DexAmm template: DexAmm does not hold this module's hash in its CODE
-    // (only inside its config commitment), so there is no circular dependency.
     int amm_prefix_len,
     int amm_suffix_len,
     byte[32] amm_hash,
-    // KCC20 template of the LP token (fixed type chosen by the DEX).
     int lp_prefix_len,
     int lp_suffix_len,
     byte[32] lp_hash,
 
-    // ── Pool-specific ──
     byte[32] init_amm_id
 ) {
-    byte[32] amm_id = init_amm_id;   // covenant id of the AMM, frozen forever
+    byte[32] amm_id = init_amm_id;   // the pool this module belongs to
 
-    // ⚠️ EXACT copy of DexAmm's state (order and types): positional encoding.
     struct AmmState {
         byte[32] config_hash;
         int reserve_a;
@@ -55,22 +24,20 @@ contract DexWithdraw(
         int lp_supply;
     }
 
-    // ⚠️ EXACT copy of DexAmm's `Config` (same hash order in configHash).
     struct Config {
-        byte[32] token_a_id;      // covenant id of token A
-        byte[32] token_b_id;      // covenant id of token B
-        byte[32] lp_token_id;     // covenant id of the LP token
-        byte[32] swap_id;         // covenant id of DexSwap     (zero before init)
-        byte[32] deposit_id;      // covenant id of DexDeposit  (zero before init)
-        byte[32] withdraw_id;     // covenant id of DexWithdraw (zero before init)
-        byte[32] token_a_hash;    // KCC20 template hash of token A
-        byte[32] token_b_hash;    // KCC20 template hash of token B
-        byte[32] modules_hash;    // blake3(swap_hash ‖ deposit_hash ‖ withdraw_hash)
-        byte[32] treasury_owner;  // KCC20 owner of the treasury (key, key hash, script hash…)
-        byte treasury_scheme;     // KCC20 owner scheme of the treasury (0x00..0x04)
+        byte[32] token_a_id;
+        byte[32] token_b_id;
+        byte[32] lp_token_id;
+        byte[32] swap_id;
+        byte[32] deposit_id;
+        byte[32] withdraw_id;
+        byte[32] token_a_hash;
+        byte[32] token_b_hash;
+        byte[32] modules_hash;
+        byte[32] treasury_owner;
+        byte treasury_scheme;
     }
 
-    // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
     struct KCC20State {
         byte[32] kcc20_template;
         int amount;
@@ -84,18 +51,12 @@ contract DexWithdraw(
     byte constant OWNER_COVENANT_ID = 0x04;
     byte constant BORROW_DISABLED = 0x00;
 
-    // ≥ 1 + MAX_DELEGATES of the largest supported KCC20 type (same value as DexAmm).
-    int constant MAX_KCC20_SCAN = 10;
+    int constant MAX_KCC20_SCAN = 10;   // max inputs of one token per tx
 
-    // LP locked forever by the first deposit (share-price inflation defence).
-    int constant MIN_LIQUIDITY = 1000;
+    int constant MIN_LIQUIDITY = 1000;  // LP locked forever at the first deposit
 
     int constant TWO31 = 2147483648;
     int constant TWO62 = 4611686018427387904;
-
-    // ═════════════════════════════════════════════════════════════════════
-    // Configuration commitment
-    // ═════════════════════════════════════════════════════════════════════
 
     function configHash(Config c) : byte[32] {
         byte[32] h = blake3(
@@ -108,47 +69,28 @@ contract DexWithdraw(
         return h;
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // 128-bit arithmetic
-    // ═════════════════════════════════════════════════════════════════════
-
-    // a·b = hi·2^62 + lo, 0 ≤ lo < 2^62. Requires 0 ≤ a, b < 2^62.
-    // Bounds (B = 2^31; a = a1·B + a0, b = b1·B + b0, all limbs < B):
-    // a0·b0 < 2^62, p1 = a1·b0 + a0·b1 < 2^63, a1·b1 < 2^62,
-    // a0·b0 + (p1 mod B)·B < 2^63: no int64 overflow.
+    // Exact 128-bit product (hi · 2^62 + lo) of two values < 2^62.
     function mul128(int a, int b) : (int, int) {
         require(a >= 0);
         require(b >= 0);
         require(a < TWO62);
         require(b < TWO62);
 
-        // Limbs are written inline, not as locals: inlined temporaries stay
-        // live until the end of the entrypoint (consensus stack limit).
-        // p1 = a1·b0 + a0·b1
         int p1 = (a / TWO31) * (b % TWO31) + (a % TWO31) * (b / TWO31);
-        // lo = a0·b0 + (p1 mod B)·B
         int lo = (a % TWO31) * (b % TWO31) + (p1 % TWO31) * TWO31;
-        // hi = a1·b1 + p1 div B + carry
         int hi = (a / TWO31) * (b / TWO31) + p1 / TWO31 + lo / TWO62;
         lo = lo % TWO62;
         return (hi, lo);
     }
 
-    // require(a·b ≤ c·d), exact.
+    // a · b ≤ c · d
     function requireMulLe(int a, int b, int c, int d) {
         (int h1, int l1) = mul128(a, b);
         (int h2, int l2) = mul128(c, d);
         require(h1 < h2 || (h1 == h2 && l1 <= l2));
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // Vaults
-    // ═════════════════════════════════════════════════════════════════════
-
-    // EXHAUSTIVE scan of the inputs of covenant `token`: number of UTXOs owned
-    // by `owner` and index of the last one found. Every input of this covenant
-    // must use the KCC20 template (a PublicMint of the same token would make
-    // the read fail: it must not be part of a DEX transaction).
+    // Inputs of `token` owned by the pool covenant: count and last index.
     function scanOwned(byte[32] token, byte[32] owner, int pl, int sl, byte[32] h) : (int, int) {
         int total = OpCovInputCount(token);
         require(total <= MAX_KCC20_SCAN);
@@ -166,13 +108,8 @@ contract DexWithdraw(
         return (count, found);
     }
 
-    // Identifies THE vault of `token` (unique, balance = expected, borrow off)
-    // and checks its continuation with balance `next_amount`.
-    //
-    // Builder rule: the vault continuation is the FIRST output of its token
-    // (`OpCovOutputIdx(token, 0)`), i.e. the first entry of the token
-    // leader's `next_states`. Deriving the index instead of passing it saves
-    // stack items.
+    // The pool owns exactly one UTXO of `token`, holding the recorded
+    // amount; its continuation (first output of the token) holds the new one.
     function checkVault(
         byte[32] token,
         byte[32] owner,
@@ -222,22 +159,22 @@ contract DexWithdraw(
         require(newStates.length == 1);
         require(newStates[0].amm_id == prev.amm_id);
 
-        // This module keeps at least its dust.
         require(tx.outputs[OpAuthOutputIdx(this.activeInputIndex, 0)].value
             >= tx.inputs[this.activeInputIndex].value);
 
-        // ── The AMM of this pool, which must designate us ──
+        // The pool: one input, one continuation, committed configuration.
         require(OpCovInputCount(prev.amm_id) == 1);
         require(OpCovOutputCount(prev.amm_id) == 1);
         int amm_in = OpCovInputIdx(prev.amm_id, 0);
         AmmState a = readInputStateWithTemplate(amm_in, amm_prefix_len, amm_suffix_len, amm_hash);
+        // Reserves stay below 2^62 (domain of mul128).
+        require(next_reserve_a < TWO62);
+        require(next_reserve_b < TWO62);
         require(configHash(cfg) == a.config_hash);
-        // Non-zero by construction (it is our own covenant id): the AMM is
-        // therefore initialized.
         require(cfg.withdraw_id == OpInputCovenantId(this.activeInputIndex));
+        // This module alone.
         require(OpCovInputCount(cfg.deposit_id) == 0);
 
-        // ── AMM output state: only the accounting changes ──
         validateOutputStateWithInputTemplate(
             OpCovOutputIdx(prev.amm_id, 0),
             AmmState {
@@ -253,13 +190,10 @@ contract DexWithdraw(
             amm_hash
         );
 
-        // ── The three vaults: identity + continuation ──
-        // (each continuation must be the first output of its token)
         checkVault(cfg.token_a_id, prev.amm_id, a_pl, a_sl, cfg.token_a_hash, a.reserve_a, next_reserve_a);
         checkVault(cfg.token_b_id, prev.amm_id, b_pl, b_sl, cfg.token_b_hash, a.reserve_b, next_reserve_b);
         checkVault(cfg.lp_token_id, prev.amm_id, lp_prefix_len, lp_suffix_len, lp_hash, a.lp_vault, next_lp_vault);
 
-        // ── Formula ──
         require(a.lp_supply > 0);
         int da = a.reserve_a - next_reserve_a;
         int db = a.reserve_b - next_reserve_b;
@@ -271,6 +205,7 @@ contract DexWithdraw(
         require(next_lp_supply == a.lp_supply - dl);
         require(next_lp_supply >= MIN_LIQUIDITY);
 
+        // da ≤ dl · A / L and db ≤ dl · B / L
         requireMulLe(da, a.lp_supply, dl, a.reserve_a);
         requireMulLe(db, a.lp_supply, dl, a.reserve_b);
     }

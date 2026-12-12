@@ -1,0 +1,254 @@
+warning: type `TwoPoolTreasury` is more private than the item `two_pool_swap`
+  --> DEX/test/tests/security_fee.rs:71:1
+   |
+71 | pub fn two_pool_swap(x1: i64, x2: i64, t: TwoPoolTreasury) -> Built {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `two_pool_swap` is reachable at visibility `pub`
+   |
+note: but type `TwoPoolTreasury` is only usable at visibility `pub(crate)`
+  --> DEX/test/tests/security_fee.rs:63:1
+   |
+63 | enum TwoPoolTreasury {
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: `#[warn(private_interfaces)]` on by default
+
+warning: `dex-vm-tests` (test "security_fee") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 7.02s
+warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (target/release/deps/dex_vm_tests-a9a14096ac3a0d0d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/init_ab.rs (target/release/deps/init_ab-10b2239c863eb9d7)
+
+running 8 tests
+test i3b_lp_vault_not_owned_by_amm ... ok
+test i4b_module_bound_to_other_amm ... ok
+test i1a_init_ok ... ok
+test i2b_publicmint_not_emptied ... ok
+test i5b_wrong_recorded_module_id ... ok
+test i7b_same_token_twice ... ok
+test i6b_init_twice ... ok
+test i8b_lp_equals_a ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.18s
+
+     Running tests/links_ab.rs (target/release/deps/links_ab-9a326d4c5fab2596)
+
+running 5 tests
+test l3b_amm_not_initialized ... ok
+test l1b_module_bound_to_other_amm ... ok
+test l2b_amm_does_not_designate_module ... ok
+test l0a_control_deposit ... ok
+test l4b_forged_config ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.28s
+
+     Running tests/mint_burn_ab.rs (target/release/deps/mint_burn_ab-36af0ae8a5902e11)
+
+running 13 tests
+test t1b_first_mint_one_too_many ... ok
+test t2a_second_mint_proportional ... ok
+test t2b_second_mint_one_too_many ... ok
+test t3b_mint_without_deposit_module ... ok
+test t2c_second_mint_supply_not_updated ... ok
+test t4a_burn_proportional ... ok
+test t4b_burn_one_a_too_many ... ok
+test t4c_burn_one_b_too_many ... ok
+test t5a_burn_down_to_min_liquidity ... ok
+test t6b_burn_without_withdraw_module ... ok
+test t5b_burn_below_min_liquidity ... ok
+test t1a_first_mint_exact ... ok
+test t2d_one_sided_deposit ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.01s
+
+     Running tests/mixed_types_ab.rs (target/release/deps/mixed_types_ab-7da5458059b02315)
+
+running 9 tests
+test m1a_std_to_kr_swap ... ok
+test m1b_std_to_kr_one_too_many ... ok
+test m3a_deposit_on_mixed_pool ... ok
+test m5b_config_type_mismatch ... ok
+test m4a_withdraw_on_mixed_pool ... ok
+test m6a_kr_to_big_swap ... ok
+test m2a_kr_to_std_with_ten_inputs ... ok
+test m7b_big_token_eleven_inputs ... ok
+test m7a_big_token_ten_inputs ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.75s
+
+     Running tests/security_access.rs (target/release/deps/security_access-7f65e478f957453f)
+
+running 10 tests
+test ac1_init_with_attacker_treasury_argument ... ok
+test ac0_honest_init ... ok
+test ac2_init_rewrites_the_treasury ... ok
+test ac3_init_with_swapped_module_templates ... ok
+test ac4_lp_token_equal_to_token_b ... ok
+test ac5_modules_cannot_be_spent_without_their_amm ... ok
+test ac6_wkas_init_into_attacker_vault ... ok
+test ac7_wkas_exchange_before_init ... ok
+test ac8_f2_public_split_before_init_blocks_the_pool ... ok
+test ac9_f4_init_refuses_a_small_lp_supply ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.70s
+
+     Running tests/security_cross_contract.rs (target/release/deps/security_cross_contract-e96b2908f990774d)
+
+running 9 tests
+test cc4_stray_pool_token_owned_by_the_amm_blocks_but_cannot_be_stolen ... ok
+test cc2_cannot_take_another_pools_lp_vault ... ok
+test cc3_f3_stray_token_owned_by_the_amm_is_claimable ... ok
+test cc5_wrap_and_swap_in_one_transaction ... ok
+test cc6_wrap_and_swap_with_missing_collateral ... ok
+test tc3_token_type_must_match_the_committed_template ... ok
+test tc1_honest_token_cannot_be_inflated ... ok
+test tc2_malicious_token_drains_only_its_own_pool ... ok
+test cc1_cannot_take_another_pools_vault ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.67s
+
+     Running tests/security_fee.rs (target/release/deps/security_fee-f4d078be99d77654)
+
+running 10 tests
+test fs3_fee_computed_on_a_smaller_base ... ok
+test fs2_vuln_f1_two_pools_share_one_treasury_output ... ok
+test fs1_two_pools_separate_treasury_outputs_accepted ... ok
+test fs4_treasury_out_points_to_the_vault ... ok
+test fs5_treasury_out_points_to_the_trader_output ... ok
+test fs10_lp_fee_cannot_be_skipped_with_treasury_overpayment ... ok
+test fs6_borrow_mode_points_to_the_vault_input ... ok
+test fs7_borrow_presented_as_new_utxo ... ok
+test fs9_dust_swaps_always_pay ... ok
+test fs8_splitting_never_lowers_the_fee ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.00s
+
+     Running tests/security_independent_review.rs (target/release/deps/security_independent_review-df32696efb00d3eb)
+
+running 9 tests
+test ir1a_init_accepts_a_rogue_output_in_a_module_genesis_group_characterization ... ok
+test ir0_honest_init_control ... ok
+test ir1b_critical_rogue_module_drain_must_be_refused ... ok
+test ir2a_rogue_amm_id_utxo_drains_vaults_characterization ... ok
+test ir3_deposit_pushing_a_reserve_to_2_62_must_be_refused ... ok
+test ir6_init_with_invalid_treasury_scheme_must_be_refused ... ok
+test ir6b_init_with_the_amm_as_treasury_must_be_refused ... ok
+test ir3b_frozen_pool_after_a_2_62_reserve_characterization ... ok
+test ir1c_genuine_module_code_under_the_wrong_module_id_must_be_refused ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.04s
+
+     Running tests/security_invariant.rs (target/release/deps/security_invariant-855dae261422b511)
+
+running 2 tests
+test inv2_wkas_random_sequences ... ok
+test inv1_pool_random_sequences ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.41s
+
+     Running tests/security_kaspa.rs (target/release/deps/security_kaspa-c95ca86d60d9c7dc)
+
+running 7 tests
+test kx3_amm_dust_cannot_be_skimmed ... ok
+test kx4_module_dust_cannot_be_skimmed ... ok
+test kx2_trader_tokens_signed_by_someone_else ... ok
+test kx7_only_intended_entrypoints_exist ... ok
+test kx5_vault_dust_cannot_be_skimmed ... ok
+test kx6_stale_pool_state ... ok
+test kx1_sigscript_argument_mutation_fuzz ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.07s
+
+     Running tests/security_liquidity.rs (target/release/deps/security_liquidity-6579cbc0a88dc9f5)
+
+running 11 tests
+test ec4_withdrawals_cannot_touch_min_liquidity ... ok
+test lq1_withdraw_with_lp_supply_too_high ... ok
+test lq2_withdraw_with_lp_supply_too_low ... ok
+test ec3_first_depositor_inflation_attack_is_unprofitable ... ok
+test lq3_deposit_with_lp_supply_too_low ... ok
+test lq5_withdraw_before_any_deposit ... ok
+test ec2_swap_round_trip_always_loses ... ok
+test lq4_withdraw_someone_elses_lp ... ok
+test lq6_withdraw_more_reserves_than_the_lp_are_worth ... ok
+test lq7_f4_lp_vault_exhaustion_blocks_deposits ... ok
+test ec1_deposit_then_withdraw_never_profits ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.17s
+
+     Running tests/security_network.rs (target/release/deps/security_network-669a5118da441472)
+
+running 1 test
+test net1_dex_transactions_fit_network_limits ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.06s
+
+     Running tests/swap_ab.rs (target/release/deps/swap_ab-4f34bf327506714f)
+
+running 14 tests
+test s1b_a_to_b_one_too_many ... ok
+test s1d_lp_fee_stays_in_reserve ... ok
+test s1a_a_to_b_exact ... ok
+test s1c_a_to_b_without_lp_fee ... ok
+test s3b_take_both_sides ... ok
+test s2b_b_to_a_one_too_many ... ok
+test s2a_b_to_a_exact ... ok
+test s3c_noop_swap ... ok
+test v1b_swap_steals_lp_vault ... ok
+test s3d_swap_without_module ... ok
+test v2b_swap_with_second_vault ... ok
+test v3b_swap_with_fake_vault ... ok
+test v5b_swap_with_forged_config ... ok
+test v4b_swap_with_borrow_enabled_vault ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.85s
+
+     Running tests/treasury_ab.rs (target/release/deps/treasury_ab-e5310e0d160c496c)
+
+running 12 tests
+test t1c_new_utxo_wrong_owner ... ok
+test t1b_new_utxo_fee_too_low ... ok
+test t1d_new_utxo_wrong_token ... ok
+test t1a_new_utxo_exact_fee ... ok
+test t1e_new_utxo_b_to_a ... ok
+test t1f_overpay_accepted ... ok
+test t2a_borrow_exact_fee ... ok
+test t2b_borrow_fee_too_low ... ok
+test t2d_borrow_b_to_a ... ok
+test t2c_borrow_utxo_not_treasury ... ok
+test t3a_tiny_swap_pays_one_unit ... ok
+test t3b_tiny_swap_zero_fee ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.95s
+
+     Running tests/wkas_ab.rs (target/release/deps/wkas_ab-07456ececc381078)
+
+running 15 tests
+test w1c_init_twice ... ok
+test w1b_init_publicmint_not_emptied ... ok
+test w1a_init ... ok
+test w2a_wrap ... ok
+test w2b_wrap_one_too_many ... ok
+test w2c_wrap_first_ever ... ok
+test w4b_noop_exchange ... ok
+test w3a_unwrap ... ok
+test w5b_steal_vault_without_bank ... ok
+test w3b_unwrap_one_sompi_too_many ... ok
+test w3c_unwrap_everything ... ok
+test w6b_fake_vault ... ok
+test w7b_vault_borrow_enabled ... ok
+test w8b_second_vault ... ok
+test w8c_second_vault_exact_copy ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.02s
+
+   Doc-tests dex_vm_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -8,11 +8,11 @@ Uploaded by **La Gauffre**.
 >
 > **The contracts and this document were produced by an AI assistant.** They are a **first draft**.
 >
-> - They have **not been audited**. They have only been exercised by a small VM test suite (76 tests in the development workspace, not published here).
+> - They have **not been audited**. They have only been exercised by a VM test suite (135 functional and adversarial tests, published in `test/`).
 > - They **must be reviewed several times**, by several people, before they can be considered final. Both the logic and the code need human review, especially the KCC20 interactions (including the treasury "borrowed receive"), the 128-bit arithmetic, the configuration commitment, the genesis / `init` flow and every "who may spend what" rule.
 > - **Do not deploy them or use them with real funds** until that review is complete and the open issues listed in §10 are resolved.
 >
-> This draft has already had real bugs, found by the tests or by review: an earlier `init` used `OpCovOutputCount` on genesis outputs and could never succeed. Expect more.
+> This draft has already had real bugs, found by the tests or by review: an earlier `init` used `OpCovOutputCount` on genesis outputs and could never succeed, and an earlier `delegate` accepted any UTXO carrying a module's covenant id as that module, which let anyone drain a pool (now fixed, see §11). Expect more.
 
 ## Files
 
@@ -203,7 +203,7 @@ Script integers are int64, and reserve × reserve overflows above ~3·10⁹ per 
 
 **There is no division in the economic checks.** The transaction *proposes* the new balances and the contract *verifies* them. Rounding cannot work against the pool, because any surplus is simply a donation.
 
-Supported balances: `< 2⁶²` (≈ 4.6·10¹⁸ base units) per reserve.
+Supported balances: `< 2⁶²` (≈ 4.6·10¹⁸ base units) per reserve, enforced by every module (a larger reserve would freeze the pool).
 
 ### 5.3 Fees
 
@@ -219,10 +219,12 @@ Supported balances: `< 2⁶²` (≈ 4.6·10¹⁸ base units) per reserve.
 
 | Mode | `treasury_in` | What the treasury output must be |
 |---|---|---|
-| **(a) New UTXO** | `-1` | A **new** KCC20 output at `treasury_out`: owner = treasury, borrow disabled, `borrow_guard = 0`, `amount = treasury_paid`. Its template and `extension_commitment` are taken from the token's leader input |
-| **(b) Borrow** | index of an existing treasury UTXO | That input must belong to the treasury (owner and scheme). Its successor at `treasury_out` keeps **the same state** (owner, scheme, borrow scheme, guard, extension commitment) with `amount + treasury_paid`. KCC20 lets anyone do this without the treasury's signature ("borrowed receive"), as long as the UTXO has borrow enabled and is the token **leader** |
+| **(a) New UTXO** | `-1` | A **new** KCC20 output at `treasury_out` = **`vault_x_out + 1`** (right after this pool's vault continuation of x): owner = treasury, borrow disabled, `borrow_guard = 0`, `amount = treasury_paid`. Its template and `extension_commitment` are taken from the token's leader input |
+| **(b) Borrow** | index of an existing treasury UTXO | That input must belong to the treasury (owner and scheme). Its successor at `treasury_out` = **`vault_x_out − 1`** (right before the vault: KCC20 makes the borrowed successor the token's first output) keeps **the same state** (owner, scheme, borrow scheme, guard, extension commitment) with `amount + treasury_paid`. KCC20 lets anyone do this without the treasury's signature ("borrowed receive"), as long as the UTXO has borrow enabled and is the token **leader** |
 
 In both modes `treasury_paid ≥ fee` and `OpOutputCovenantId(treasury_out) == token x`.
+
+**Why the treasury output is bound to the vault output.** Each pool's vault continuation is a distinct output, so binding the treasury output to it gives every pool its **own** treasury output. Without this rule, two pools receiving the same token in one transaction could reference a single treasury output and pay `max(fee₁, fee₂)` instead of `fee₁ + fee₂` (audit finding F1, fixed).
 
 **Trade-offs of the two modes:**
 
@@ -240,7 +242,7 @@ In both modes `treasury_paid ≥ fee` and `OpOutputCovenantId(treasury_out) == t
 
 ## 6. Execution flows
 
-Notation: `A` = `reserve_a`, `B` = `reserve_b`, `L` = `lp_supply`, `V` = `lp_vault`. A prime (′) means "after". `cfg` is the configuration argument. Every operation spends `DexAmm` through `delegate(newStates, cfg)`.
+Notation: `A` = `reserve_a`, `B` = `reserve_b`, `L` = `lp_supply`, `V` = `lp_vault`. A prime (′) means "after". `cfg` is the configuration argument. Every operation spends `DexAmm` through `delegate(newStates, cfg, module_in, swap_hash, deposit_hash, withdraw_hash, module_prefix_len, module_suffix_len)`, written `delegate` below. Every module also requires both new reserves to stay below 2⁶².
 
 ### 6.1 Pool genesis (2 transactions)
 
@@ -261,7 +263,7 @@ Separately, the LP token must exist with a `PublicMint` holding `remaining = min
 
 `DexAmm.init` checks, in order:
 1. `configHash(cfg) == config_hash`, the three module ids are zero (not initialized), own dust kept.
-2. `token_a_id ≠ token_b_id`, `lp_token_id ≠ token_a_id`, `lp_token_id ≠ token_b_id`, `lp_vault > 0`.
+2. `token_a_id ≠ token_b_id`, `lp_token_id ≠ token_a_id`, `lp_token_id ≠ token_b_id`, and **`lp_total ≥ 2⁶² − 1`**. The share value `√(A·B)/L` never decreases and reserves stay below 2⁶², so `L ≤ √(A·B) < 2⁶²`: with this minimum, the pre-minted LP can never run out (audit finding F4, fixed). The treasury scheme is a valid KCC20 owner scheme (`0x00`–`0x04`) and the treasury owner is not this AMM.
 3. Accounting: `A′ = B′ = 0`, `V′ = V`, `L′ = 0`.
 4. `blake3(swap_hash ‖ deposit_hash ‖ withdraw_hash) == cfg.modules_hash` (hashes passed as arguments).
 5. Each module output: `validateOutputStateWithTemplate(out, { amm_id: this AMM }, prefix, suffix, hash)`. That is the right template **and** a pointer to this AMM.
@@ -301,7 +303,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 7. `checkVault` on vault A (`A → A′`, at `vault_a_out`) and vault B (`B → B′`, at `vault_b_out`);
 8. treasury fee on x, mode (a) or (b) (§5.3).
 
-**`DexAmm.delegate`** checks the config hash, that it is frozen and initialized, its own dust, and that exactly one module is present. The KCC20 leaders (conservation, released because the AMM is present, or borrow for the treasury) and the delegates (owner signatures) run too.
+**`DexAmm.delegate`** checks the config hash, that it is frozen and initialized, its own dust, that exactly one module is present, and that this module input **runs its committed template and points at this AMM** (`readInputStateWithTemplate` with the module hash matching its covenant id, checked against `modules_hash`). Counting covenant ids alone is not enough: a module's genesis group, created by `init` which anyone can submit, may contain extra outputs with any script that share the module's covenant id. The KCC20 leaders (conservation, released because the AMM is present, or borrow for the treasury) and the delegates (owner signatures) run too.
 
 ### 6.3 Deposit (LP issued from the LP vault)
 
@@ -350,7 +352,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 
 1. **Token leaders.** For each token, the first input of that token is the KCC20 leader, and its `next_states` list **every** output of that token, in output order. A vault can be the leader (witness = single byte `0x00`). A borrowed treasury UTXO **must** be the leader (witness `0x01`), and its successor the first output of the token.
 2. **Vault outputs.** In a swap, pass the vault output indices (`vault_a_out`, `vault_b_out`). In a deposit or withdrawal, each vault continuation must be the **first output of its token**.
-3. **Treasury (swap).** Add the treasury output (new UTXO or borrowed successor) in the **incoming** token, pass its index as `treasury_out`, the borrowed input as `treasury_in` (or `-1`), and the amount as `treasury_paid`. In borrow mode, keep several treasury UTXOs per token and pick a free one.
+3. **Treasury (swap).** Add the treasury output in the **incoming** token: right **after** this pool's vault continuation of that token (new UTXO), or right **before** it (borrowed successor, which is also the token's first output). Pass its index as `treasury_out`, the borrowed input as `treasury_in` (or `-1`), and the amount as `treasury_paid`. In borrow mode, keep several treasury UTXOs per token and pick a free one.
 4. **Token limits.** With the 2-delegate / 3-output type, each operation fits in ≤ 3 inputs and ≤ 3 outputs per token (in borrow mode, the trader can bring a single UTXO of the incoming token).
 5. **Configuration argument.** Pass the pool's real `Config` (rebuildable from the `init` transaction), to both `DexAmm.delegate` and the module. Any other value fails the hash check.
 6. **No `PublicMint`** of A or B in a DEX transaction (§2).
@@ -367,13 +369,14 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 | LP leave the vault only against a proportional deposit of A **and** B | `DexDeposit` formula + `checkVault(LP)`. `DexSwap` forbids LP inputs. `delegate` requires exactly one module |
 | Reserves leave only against returned LP, or against incoming tokens in a swap | `DexWithdraw` formula + `checkVault` (A, B); `DexSwap` constant product |
 | `x·y` never decreases on a swap | `DexSwap`, 128-bit check |
-| Every swap pays 0.3 % of the incoming token to the treasury | `DexSwap.checkTreasury` (owner, scheme, token, amount ≥ fee) |
+| Every swap pays 0.3 % of the incoming token to the treasury | `DexSwap.checkTreasury` (owner, scheme, token, amount ≥ fee, output bound to this pool's vault output) |
+| The pre-minted LP supply never runs out | `init`: `lp_total ≥ 2⁶² − 1` |
 | A treasury borrow cannot take anything from the treasury | `DexSwap`: same state with `amount + paid` (and KCC20's own borrow rules) |
 | `MIN_LIQUIDITY` can never be withdrawn | `DexWithdraw`: `L′ ≥ MIN_LIQUIDITY` |
 | Vault look-alikes are useless | Exhaustive scan + `count == 1` + pinned balance + covenant binding of the continuation |
 | Vaults cannot be topped up by third parties | `borrow_scheme == BORROW_DISABLED` checked on input, forced on output |
 | The configuration (treasury included) never changes, and a forged one is rejected | `config_hash` checked and kept by `delegate` and by every module |
-| Modules only serve their AMM, and the AMM only delegates to its modules | Two-way check: `delegate` (committed ids, exactly one module), modules (`amm_id` + their own id in `cfg`) |
+| Modules only serve their AMM, and the AMM only delegates to its modules | Two-way check: `delegate` (committed ids, exactly one module, committed template bound to this AMM), modules (`amm_id` + their own id in `cfg`) |
 | Spending the pool for nothing is refused (anti-griefing) | `DexSwap`: exactly one incoming token (and a treasury fee ≥ 1) |
 | Three distinct tokens; no double initialization | `init` |
 
@@ -383,7 +386,7 @@ After `init`, **vault A and vault B** (amount 0, owner = AMM, borrow off, each t
 
 | Contract | Bytecode | State |
 |---|---|---|
-| `DexAmm` | ~3.1 KB | 69 bytes (5 fields) |
+| `DexAmm` | ~3.2 KB | 69 bytes (5 fields) |
 | `DexSwap` | ~17.8 KB | 33 bytes |
 | `DexDeposit` | ~21.5 KB | 33 bytes |
 | `DexWithdraw` | ~21.2 KB | 33 bytes |
@@ -406,7 +409,7 @@ These fit post-Toccata script limits. The **244-item consensus stack limit** dro
 5. **Front-end trust.** Whitelisting of token templates, correct configuration (treasury included) and `modules_hash`, correct genesis construction (single output per covenant id), one official pool per pair, display of only fully consistent pools.
 6. **Singleton contention.** One operation per pool per `DexAmm` UTXO, so in practice about one per block. In treasury borrow mode, also one swap per treasury UTXO per block, across all pools of that token.
 7. **Treasury key.** The treasury owner cannot be changed. A lost key loses the accumulated fees (not the reserves). A multisig (P2SH) treasury is recommended.
-8. **No KAS trading yet** (WKAS planned). `MIN_LIQUIDITY` and `lp_total` values still to be decided.
+8. **KAS through WKAS.** `MIN_LIQUIDITY` is still to be confirmed; `lp_total` must be at least `2⁶² − 1` (enforced by `init`).
 9. **No multi-hop routing in one transaction** through two pools sharing a token has been designed or tested.
 10. **Transaction mass.** A swap carries ~3 + 18 KB of covenant scripts plus ~4 KB per token input; a deposit ~3 + 21 KB plus up to 30 token inputs. Mass and storage mass (dust of new UTXOs, including treasury UTXOs) are not yet measured against network limits.
 11. **Stack headroom is thin.** Any addition to a module may hit the 244-item limit again.
@@ -463,7 +466,7 @@ A wrap and a swap can share one transaction (the bank's vault and the pool's WKA
 
 ## 11. Test status
 
-The development workspace (`DEX/test/`) contains 76 A/B VM tests. In each pair, an honest transaction is accepted by every input (all tokens executed, including the KCC20 borrowed receive), and a variant with one wrong parameter is rejected by the intended contract alone. They cover:
+The `test/` folder contains 135 VM tests: 76 functional A/B tests and 59 adversarial security tests (fee bypass, pool drain, LP accounting, economic attacks, cross-contract and malicious-token scenarios, Kaspa execution properties, access control, stateful invariant fuzzing with tens of thousands of VM transactions, an independent review round, and transaction mass against the network limits). The list is in `test/TESTS.md` and the audit report in `test/SECURITY_AUDIT.md`. Its findings are fixed in this version: one critical (a rogue output in a module's genesis group could drain the pool through `delegate`), two medium (shared treasury output; a reserve pushed to 2⁶² froze the pool) and two low (LP supply exhaustion; an unusable treasury accepted at `init`). The tests run inside the SilverScript workspace (see `test/TESTS.md`). In each pair, an honest transaction is accepted by every input (all tokens executed, including the KCC20 borrowed receive), and a variant with one wrong parameter is rejected by the intended contract alone. They cover:
 - mint and burn;
 - swaps A→B and B→A, no-op and one-sided swaps, a swap without `DexSwap`;
 - **the treasury fee**: exact, 1 unit too low, wrong owner, wrong token, overpayment, 1-unit swaps, in both modes (new UTXO and borrow), including a borrow of a UTXO that is not the treasury's;

@@ -1,0 +1,87 @@
+[package]
+name = "dex-vm-tests"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+autotests = false
+
+# Tests VM des contrats du DEX (DEX/contrats/*.sil) avec le token DEX/kcc20.sil.
+#
+# Lancer :  cargo test -p dex-vm-tests -- --nocapture --test-threads=1
+
+[dependencies]
+
+[dev-dependencies]
+kaspa-consensus-core.workspace = true
+kaspa-txscript.workspace = true
+kaspa-txscript-errors.workspace = true
+blake3.workspace = true
+rand.workspace = true
+secp256k1.workspace = true
+silverscript-lang.workspace = true
+silverscript-abi.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "mint_burn_ab"
+path = "tests/mint_burn_ab.rs"
+
+[[test]]
+name = "swap_ab"
+path = "tests/swap_ab.rs"
+
+[[test]]
+name = "links_ab"
+path = "tests/links_ab.rs"
+
+[[test]]
+name = "init_ab"
+path = "tests/init_ab.rs"
+
+[[test]]
+name = "mixed_types_ab"
+path = "tests/mixed_types_ab.rs"
+
+[[test]]
+name = "treasury_ab"
+path = "tests/treasury_ab.rs"
+
+[[test]]
+name = "wkas_ab"
+path = "tests/wkas_ab.rs"
+
+[[test]]
+name = "security_fee"
+path = "tests/security_fee.rs"
+
+[[test]]
+name = "security_liquidity"
+path = "tests/security_liquidity.rs"
+
+[[test]]
+name = "security_cross_contract"
+path = "tests/security_cross_contract.rs"
+
+[[test]]
+name = "security_kaspa"
+path = "tests/security_kaspa.rs"
+
+[[test]]
+name = "security_access"
+path = "tests/security_access.rs"
+
+[[test]]
+name = "security_invariant"
+path = "tests/security_invariant.rs"
+
+[[test]]
+name = "security_network"
+path = "tests/security_network.rs"
+
+[[test]]
+name = "security_independent_review"
+path = "tests/security_independent_review.rs"

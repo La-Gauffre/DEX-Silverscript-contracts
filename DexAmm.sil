@@ -1,64 +1,12 @@
 pragma silverscript ^0.1.0;
 
-// ═════════════════════════════════════════════════════════════════════════════
-// DexAmm — core of a token A / token B pool (LP supply pre-minted in a vault)
-// ═════════════════════════════════════════════════════════════════════════════
-//
-// ⚠️ AI-GENERATED FIRST DRAFT — NOT AUDITED, NOT FOR PRODUCTION. See README.md.
-//
-// Components of a pool (see README.md):
-//
-//   DexAmm       (this contract) state + owner of the three vaults
-//   DexSwap      swap logic       (checks EVERYTHING during a swap)
-//   DexDeposit   deposit logic    (checks EVERYTHING during a deposit)
-//   DexWithdraw  withdrawal logic (checks EVERYTHING during a withdrawal)
-//   vault A      KCC20 UTXO of token A, owner = DexAmm (0x04), borrow off
-//   vault B      KCC20 UTXO of token B, owner = DexAmm (0x04), borrow off
-//   LP vault     KCC20 UTXO of the LP token (whole supply), owner = DexAmm, borrow off
-//
-// Entrypoints:
-//
-//   init       once only: links DexSwap / DexDeposit / DexWithdraw (created in
-//              the same transaction, already pointing at this AMM) and checks
-//              that the WHOLE LP supply is minted into the LP vault.
-//   delegate   requires EXACTLY ONE module (Swap, Deposit or Withdraw) and
-//              delegates the whole operation to it. Only checks that the
-//              configuration is frozen.
-//
-// Every operation is delegated: each module checks, for its operation, the
-// AMM output state, the vaults and the formulas. (The swap used to live
-// here; with the treasury fee it exceeded the 244-item consensus stack limit,
-// so it moved to DexSwap.)
-//
-// KCC20 releases the three vaults as soon as DexAmm is an input: `delegate`
-// relies on the present module to constrain them, and `init` moves none.
-//
-// ── Configuration commitment ─────────────────────────────────────────────────
-//
-// Everything that never changes after `init` is NOT stored field by field: the
-// state only holds
-//
-//     config_hash = blake3(cfg.token_a_id ‖ cfg.token_b_id ‖ cfg.lp_token_id
-//                          ‖ cfg.swap_id ‖ cfg.deposit_id ‖ cfg.withdraw_id
-//                          ‖ cfg.token_a_hash ‖ cfg.token_b_hash
-//                          ‖ cfg.modules_hash ‖ cfg.treasury_owner
-//                          ‖ cfg.treasury_scheme)
-//
-// and every entrypoint receives the full `Config` as an argument and checks it
-// against that hash (state: 5 fields, to stay under the consensus stack limit).
-//
-// "Not initialized" = the module ids are zero. After `init`, nothing in the
-// configuration ever changes (treasury included).
-//
-// ⚠️ The state layout and `Config` below are copied into DexSwap.sil,
-//    DexDeposit.sil and DexWithdraw.sil (`AmmState`, `Config`). Any change
-//    must be mirrored there exactly (positional encoding, same hash order).
-// ═════════════════════════════════════════════════════════════════════════════
+// DexAmm — state of a token A / token B constant-product pool.
+// Holds the configuration commitment and the accounting. The pool's
+// vaults (A, B, LP) are KCC20 UTXOs owned by this covenant. Every
+// operation is validated by exactly one module (DexSwap, DexDeposit,
+// DexWithdraw) spent in the same transaction.
 
 contract DexAmm(
-    // ── Parameters SHARED by all pools (compiled into the code) ──
-    // The LP token has a fixed type chosen by the DEX: its KCC20 and
-    // PublicMint templates are identical for every pool.
     int lp_prefix_len,
     int lp_suffix_len,
     byte[32] lp_hash,
@@ -66,36 +14,30 @@ contract DexAmm(
     int pm_suffix_len,
     byte[32] pm_hash,
 
-    // ── Pool-SPECIFIC parameters (initial state) ──
-    // init_config_hash commits to the configuration with ZERO module ids.
     byte[32] init_config_hash,
     int init_lp_total
 ) {
-    // ── State ──────────────────────────────────────────────────────────────
-    byte[32] config_hash = init_config_hash;    // commitment to the frozen configuration
-    int reserve_a = 0;                          // exact balance of vault A
-    int reserve_b = 0;                          // exact balance of vault B
-    int lp_vault = init_lp_total;               // exact balance of the LP vault
-    int lp_supply = 0;                          // LP issued (circulating + MIN_LIQUIDITY)
+    byte[32] config_hash = init_config_hash;   // blake3 of the Config
+    int reserve_a = 0;
+    int reserve_b = 0;
+    int lp_vault = init_lp_total;              // LP still in the LP vault
+    int lp_supply = 0;                         // LP in circulation
 
-    // ── Configuration (argument, checked against config_hash) ──────────────
+    // Passed as an argument and checked against config_hash.
     struct Config {
-        byte[32] token_a_id;      // covenant id of token A
-        byte[32] token_b_id;      // covenant id of token B
-        byte[32] lp_token_id;     // covenant id of the LP token
-        byte[32] swap_id;         // covenant id of DexSwap     (zero before init)
-        byte[32] deposit_id;      // covenant id of DexDeposit  (zero before init)
-        byte[32] withdraw_id;     // covenant id of DexWithdraw (zero before init)
-        byte[32] token_a_hash;    // KCC20 template hash of token A
-        byte[32] token_b_hash;    // KCC20 template hash of token B
-        byte[32] modules_hash;    // blake3(swap_hash ‖ deposit_hash ‖ withdraw_hash)
-        byte[32] treasury_owner;  // KCC20 owner of the treasury (key, key hash, script hash…)
-        byte treasury_scheme;     // KCC20 owner scheme of the treasury (0x00..0x04)
+        byte[32] token_a_id;
+        byte[32] token_b_id;
+        byte[32] lp_token_id;
+        byte[32] swap_id;
+        byte[32] deposit_id;
+        byte[32] withdraw_id;
+        byte[32] token_a_hash;
+        byte[32] token_b_hash;
+        byte[32] modules_hash;      // blake3(swap ‖ deposit ‖ withdraw templates)
+        byte[32] treasury_owner;
+        byte treasury_scheme;       // KCC20 owner scheme of the treasury
     }
 
-    // ── Foreign layouts ────────────────────────────────────────────────────
-
-    // KCC20 (DEX/kcc20.sil): generated field first, then declared fields.
     struct KCC20State {
         byte[32] kcc20_template;
         int amount;
@@ -106,7 +48,6 @@ contract DexAmm(
         byte[32] extension_commitment;
     }
 
-    // PublicMint (DEX/mint.sil): two generated fields, then declared fields.
     struct PublicMintState {
         byte[32] kcc20_template;
         byte[32] public_mint_template;
@@ -116,19 +57,16 @@ contract DexAmm(
         byte[32] extension_commitment;
     }
 
-    // Common state of DexSwap, DexDeposit and DexWithdraw.
     struct ModuleState {
         byte[32] amm_id;
     }
 
-    // ── Constants ──────────────────────────────────────────────────────────
     byte constant OWNER_COVENANT_ID = 0x04;
     byte constant BORROW_DISABLED = 0x00;
     byte[32] constant ZERO32 = byte[32](0x0000000000000000000000000000000000000000000000000000000000000000);
 
-    // ═════════════════════════════════════════════════════════════════════
-    // Configuration commitment
-    // ═════════════════════════════════════════════════════════════════════
+    // 2^62 − 1: the pre-minted LP supply can never run out.
+    int constant MIN_LP_TOTAL = 4611686018427387903;
 
     function configHash(Config c) : byte[32] {
         byte[32] h = blake3(
@@ -141,29 +79,14 @@ contract DexAmm(
         return h;
     }
 
-    // The AMM keeps at least its dust.
     function checkSelfValue() {
         require(tx.outputs[OpAuthOutputIdx(this.activeInputIndex, 0)].value
             >= tx.inputs[this.activeInputIndex].value);
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // INIT — once only
-    // ═════════════════════════════════════════════════════════════════════
-    //
-    // Transaction:
-    //   inputs  : DexAmm (not initialized), PublicMint of the LP token
-    //             (remaining == lp_total), 3 funding inputs
-    //   outputs : DexAmm', DexSwap, DexDeposit, DexWithdraw (geneses
-    //             authorized by the funding inputs, state
-    //             { amm_id = this AMM }), PublicMint LP' (remaining = 0),
-    //             LP vault (lp_total, owner = this AMM)
-    //
-    // `cfg` is the configuration with ZERO module ids (it must match the
-    // initial config_hash). The module ids are read from the genesis outputs
-    // and the new config_hash commits to them. The module templates and the
-    // LP KCC20 template are passed as arguments and checked against the
-    // committed hashes.
+    // One-time initialization: creates the three modules, links them to
+    // this AMM, records their covenant ids in config_hash and mints the
+    // whole LP supply into the LP vault.
     #[covenant(binding = auth, from = 1, to = 1, groups = single)]
     function init(
         State prev,
@@ -188,30 +111,33 @@ contract DexAmm(
         require(newStates.length == 1);
         State next = newStates[0];
 
-        // Not initialized yet, and `cfg` is the committed configuration.
+        // Not initialized yet.
         require(configHash(cfg) == prev.config_hash);
         require(cfg.swap_id == ZERO32);
         require(cfg.deposit_id == ZERO32);
         require(cfg.withdraw_id == ZERO32);
         checkSelfValue();
 
-        // Three distinct tokens. (One pool per pair and the A < B ordering
-        // are front-end conventions: a contract cannot see other pools.)
         require(cfg.token_a_id != cfg.token_b_id);
         require(cfg.lp_token_id != cfg.token_a_id);
         require(cfg.lp_token_id != cfg.token_b_id);
-        require(prev.lp_vault > 0);
 
-        // Accounting starts from zero.
+        require(prev.lp_vault >= MIN_LP_TOTAL);
+
         require(next.reserve_a == 0);
         require(next.reserve_b == 0);
         require(next.lp_vault == prev.lp_vault);
         require(next.lp_supply == 0);
 
         byte[32] myCovId = OpInputCovenantId(this.activeInputIndex);
+
+        // The treasury must be a valid KCC20 owner, other than this pool.
+        require(unsigned(cfg.treasury_scheme) <= unsigned(OWNER_COVENANT_ID));
+        require(cfg.treasury_owner != myCovId);
+
         ModuleState linked = ModuleState { amm_id: myCovId };
 
-        // ── Modules: right template, pointing at this AMM ──
+        // Modules: committed templates, bound to this AMM.
         require(blake3(byte[](swap_hash) + byte[](deposit_hash) + byte[](withdraw_hash)) == cfg.modules_hash);
         validateOutputStateWithTemplate(swap_out, linked, swap_prefix, swap_suffix, swap_hash);
         validateOutputStateWithTemplate(deposit_out, linked, deposit_prefix, deposit_suffix, deposit_hash);
@@ -226,12 +152,6 @@ contract DexAmm(
         require(sw_id != ZERO32);
         require(dep_id != ZERO32);
         require(wd_id != ZERO32);
-        // NB: no OpCovOutputCount here. GENESIS outputs are not registered in
-        // the script engine's covenant context (only the VM recomputes their
-        // KIP-20 id): OpCovOutputCount(genesis) does not see them. A genesis
-        // group with several outputs would only create duplicates of the same
-        // module, which `groups = single` and the "exactly one module" check
-        // of `delegate` make unusable together.
 
         // The new commitment records the module ids.
         require(next.config_hash == configHash(Config {
@@ -248,13 +168,7 @@ contract DexAmm(
             treasury_scheme: cfg.treasury_scheme
         }));
 
-        // ── LP supply: EVERYTHING is minted into the LP vault ──
-        //
-        // The LP PublicMint is spent through `mint`: continuation at
-        // auth-output 0, KCC20 recipient at auth-output 1.
-        // remaining == lp_total on input and 0 on output: no LP can ever be
-        // minted from this PublicMint again (a `split` would leave
-        // remaining ≥ half, so that path is excluded).
+        // LP PublicMint emptied, whole supply sent to the LP vault.
         require(OpInputCovenantId(pm_in) == cfg.lp_token_id);
         PublicMintState pm = readInputStateWithTemplate(pm_in, pm_prefix_len, pm_suffix_len, pm_hash);
         require(pm.kcc20_template == lp_hash);
@@ -291,15 +205,21 @@ contract DexAmm(
         require(OpOutputCovenantId(lp_out) == cfg.lp_token_id);
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // DELEGATE — to exactly one of DexSwap / DexDeposit / DexWithdraw
-    // ═════════════════════════════════════════════════════════════════════
-    //
-    // The present module reads this AMM's input state, validates its output
-    // state, and checks the configuration, the vaults and the formulas of
-    // its operation. Here: only the configuration and the module presence.
+    // Every operation: the configuration is unchanged and exactly one
+    // module, running its committed template and bound to this AMM,
+    // validates the new state.
     #[covenant(binding = auth, from = 1, to = 1, groups = single)]
-    function delegate(State prev, State[] newStates, Config cfg) {
+    function delegate(
+        State prev,
+        State[] newStates,
+        Config cfg,
+        int module_in,
+        byte[32] swap_hash,
+        byte[32] deposit_hash,
+        byte[32] withdraw_hash,
+        int module_prefix_len,
+        int module_suffix_len
+    ) {
         require(newStates.length == 1);
         require(configHash(cfg) == prev.config_hash);
         require(newStates[0].config_hash == prev.config_hash);
@@ -310,5 +230,18 @@ contract DexAmm(
         int dep = OpCovInputCount(cfg.deposit_id);
         int wd = OpCovInputCount(cfg.withdraw_id);
         require(sw + dep + wd == 1);
+
+        require(blake3(byte[](swap_hash) + byte[](deposit_hash) + byte[](withdraw_hash)) == cfg.modules_hash);
+        byte[32] mid = OpInputCovenantId(module_in);
+        byte[32] mh = swap_hash;
+        if (mid == cfg.deposit_id) {
+            mh = deposit_hash;
+        } else if (mid == cfg.withdraw_id) {
+            mh = withdraw_hash;
+        } else {
+            require(mid == cfg.swap_id);
+        }
+        ModuleState m = readInputStateWithTemplate(module_in, module_prefix_len, module_suffix_len, mh);
+        require(m.amm_id == OpInputCovenantId(this.activeInputIndex));
     }
 }
