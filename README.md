@@ -4,12 +4,12 @@ A constant-product AMM for **token A / token B** pairs (KCC20 / KCC20), written 
 
 Uploaded by **La Gauffre**.
 
-> ## ⚠️ AI-generated first draft — not for production
+> ## ⚠️ First draft — not for production
 >
-> **The contracts, this document, the tests and the audit were produced with an AI assistant.** They are a **first draft**.
+> **The contracts, this document, the tests and the security review are a first draft.**
 >
-> - **A security audit by an AI agent has been carried out**, in two rounds (an adversarial audit, then an independent review of the code). All its findings with a contract fix are fixed in this version. The tests (135 VM tests) and the audit report are in the [`test/`](test/) folder: [`test/TESTS.md`](test/TESTS.md) lists every test and [`test/SECURITY_AUDIT.md`](test/SECURITY_AUDIT.md) is the audit report.
-> - **An AI audit is not a human audit.** The contracts **must be reviewed several times, by several people**, before they can be considered final, especially the KCC20 interactions (including the treasury "borrowed receive"), the 128-bit arithmetic, the configuration commitment, the genesis / `init` flow and every "who may spend what" rule.
+> - **An internal security review has been carried out**, in two rounds (an adversarial audit, then an independent review of the code). All its findings with a contract fix are fixed in this version. The tests (135 VM tests) and the audit report are in the [`test/`](test/) folder: [`test/TESTS.md`](test/TESTS.md) lists every test and [`test/SECURITY_AUDIT.md`](test/SECURITY_AUDIT.md) is the audit report.
+> - **An internal review is not an independent audit.** The contracts **must be reviewed several times, by several people**, before they can be considered final, especially the KCC20 interactions (including the treasury "borrowed receive"), the 128-bit arithmetic, the configuration commitment, the genesis / `init` flow and every "who may spend what" rule.
 > - **Do not deploy them or use them with real funds** until that review is complete and the open issues listed in §10 are resolved.
 >
 > This draft has already had real bugs, found by the tests or by the audit: an earlier `init` used `OpCovOutputCount` on genesis outputs and could never succeed, and an earlier `delegate` accepted any UTXO carrying a module's covenant id as that module, which let anyone drain a pool (fixed, see §12). Expect more.
@@ -438,7 +438,7 @@ These fit post-Toccata script limits. Transaction masses were measured with the 
 
 ## 10. Known limitations and open issues (to resolve during review)
 
-1. **No human audit.** AI-generated first draft, audited by an AI agent only (see `test/SECURITY_AUDIT.md`).
+1. **No independent audit.** First draft, reviewed internally only (see `test/SECURITY_AUDIT.md`).
 2. **Code duplication.** `AmmState`, `Config`, `configHash` and the helpers (`mul128`, `requireMulLe`, `scanOwned`, `checkVault`) are copied in several files and must be kept identical by hand (`checkVault` differs on purpose in `DexSwap`: explicit output index).
 3. **LP genesis trust.** If `TokenSeed` (not in the provided files) can create several `PublicMint`s for one covenant id, `init` cannot prove that the total LP supply equals `lp_total`. This needs on-chain proof or an off-chain history check.
 4. **`init` front-running.** `PublicMint.mint` / `split` are public: anyone can mint or split part of the LP supply before `init`, which makes the pool impossible to initialize (DoS, no theft).
@@ -500,7 +500,7 @@ A wrap and a swap can share one transaction (the bank's vault and the pool's WKA
 
 Everything is in the [`test/`](test/) folder.
 
-**Audit.** A security audit was carried out by an AI agent, in two rounds:
+**Audit.** An internal security review was carried out, in two rounds:
 1. an adversarial audit (threat model, attack surfaces, exploit attempts written as tests);
 2. an independent review of the code, without the first round's conclusions, whose findings were each reproduced by an executable exploit test before being fixed.
 

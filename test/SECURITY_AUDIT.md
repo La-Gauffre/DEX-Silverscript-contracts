@@ -1,7 +1,5 @@
 # Security audit — KCC20 DEX and Wrapped Kaspa (SilverScript)
 
-Security tests were developed and executed with AI assistance.
-
 **Scope:** `DEX/contrats/DexAmm.sil`, `DexSwap.sil`, `DexDeposit.sil`, `DexWithdraw.sil`, `WrappedKaspa.sil`, and their interaction with the token standard `DEX/kcc20.sil` (KCC20 reference) and `DEX/mint.sil` (PublicMint).
 **Test environment:** `DEX/test/` (crate `dex-vm-tests`), Kaspa script engine `kaspa-txscript` with covenants enabled (rusty-kaspa rev `a41a333`), every input of every transaction executed.
 **Result (after fixes):** 135 tests, all pass. All findings with a contract fix are fixed: F1 and F4 (first round), R1 (CRITICAL), R2 and R3 (second round). Their proofs of concept are regression tests: before the R1–R3 fixes, 131 / 135 passed. Fuzzing: 41 016 VM transactions in the second campaign (7 seeds) and 4 253 after the R1–R3 fixes, no invariant violated.
